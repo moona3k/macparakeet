@@ -197,6 +197,14 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
         let fileManager = fileManager?.value ?? .default
         do {
             if preservesExistingOutput, fileManager.fileExists(atPath: outputURL.path) {
+                // An empty or undecodable candidate must not replace a retained
+                // artifact, or the next archive load would no longer see it.
+                guard MeetingRecordingOutput.isViableCleanedMicrophoneFile(
+                    at: renderedURL, fileManager: fileManager)
+                else {
+                    discardCandidateOutputs()
+                    return .fallback(.rawInvalidArtifact)
+                }
                 _ = try fileManager.replaceItemAt(outputURL, withItemAt: renderedURL)
             } else {
                 try? fileManager.removeItem(at: outputURL)

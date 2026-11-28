@@ -250,6 +250,31 @@ final class MeetingRecordingOutputTests: XCTestCase {
         XCTAssertFalse(refreshed.hasStaleCleanedMicrophone())
     }
 
+    func testRefreshKeepsRetainedArtifactWhenRenderedCandidateIsInvalid() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outputURL = dir.appendingPathComponent("microphone-cleaned.m4a")
+        let candidateURL = dir.appendingPathComponent(".microphone-cleaned-candidate.tmp.m4a")
+        try writeM4A(to: outputURL)
+        let retained = try Data(contentsOf: outputURL)
+        try Data("not an m4a".utf8).write(to: candidateURL)
+        let task = Task<MeetingCleanedMicrophoneRenderCompletion, Never> {
+            .rendered(candidateURL, summary: nil)
+        }
+        let readiness = MeetingCleanedMicrophoneReadiness.scheduled(
+            outputURL: outputURL,
+            task: task,
+            candidateOutputURL: candidateURL,
+            preservesExistingOutput: true
+        )
+
+        let completion = try await readiness.awaitCompletion(timeoutSeconds: 5)
+
+        XCTAssertEqual(completion, .fallback(.rawInvalidArtifact))
+        XCTAssertEqual(try Data(contentsOf: outputURL), retained)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: candidateURL.path))
+    }
+
     func testRevisionRoundTripsAndLegacyMetadataDecodesWithoutIt() throws {
         let encoded = try JSONEncoder().encode(
             MeetingEchoSuppressionMetadata(reasonCode: .cleanedUsed, rendererRevision: 3))
