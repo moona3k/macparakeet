@@ -264,10 +264,13 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
     }
 
     /// Static gain followed by a limiter so a boosted quiet source cannot clip.
-    /// Empty at unity, which keeps the filter graph identical to the unleveled mix.
+    /// `latency=1` compensates the limiter's 5 ms lookahead, which would
+    /// otherwise shift only the boosted channel against the other and drop its
+    /// buffered tail. Empty at unity, which keeps the filter graph identical to
+    /// the unleveled mix.
     private func gainStage(_ gainDb: Double) -> String {
         guard gainDb > 0 else { return "" }
-        return "volume=\(String(format: "%.1f", gainDb))dB,alimiter=limit=0.95:level=disabled,"
+        return "volume=\(String(format: "%.1f", gainDb))dB,alimiter=limit=0.95:level=disabled:latency=1,"
     }
 
     private func stereoDelay(_ delayMs: Int) -> String {
@@ -350,7 +353,7 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
         }
 
         let playbackGains = inputURLs.count == 2
-            ? await measuredPlaybackGains(
+            ? try await measuredPlaybackGains(
                 ffmpegPath: ffmpegPath,
                 microphoneURL: inputURLs[0],
                 systemURL: inputURLs[1]
@@ -393,16 +396,17 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
         ffmpegPath: String,
         microphoneURL: URL,
         systemURL: URL
-    ) async -> PlaybackGains {
+    ) async throws -> PlaybackGains {
         async let microphone = integratedLoudness(ffmpegPath: ffmpegPath, url: microphoneURL)
         async let system = integratedLoudness(ffmpegPath: ffmpegPath, url: systemURL)
-        return PlaybackGains.matching(
-            microphoneLUFS: await microphone,
-            systemLUFS: await system
-        )
+        let (microphoneLUFS, systemLUFS) = try await (microphone, system)
+        // A cancelled meeting must not go on to start the mix process.
+        try Task.checkCancellation()
+        return PlaybackGains.matching(microphoneLUFS: microphoneLUFS, systemLUFS: systemLUFS)
     }
 
-    private func integratedLoudness(ffmpegPath: String, url: URL) async -> Double? {
+    /// `nil` when the loudness cannot be measured; only cancellation throws.
+    private func integratedLoudness(ffmpegPath: String, url: URL) async throws -> Double? {
         guard let tempDir = try? ensureTempDir() else { return nil }
         let stderrURL = tempDir.appendingPathComponent("ffmpeg-loudness-stderr-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: stderrURL) }
@@ -418,28 +422,36 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
         process.standardError = stderrHandle
         do {
             try await runProcessAndWait(process, timeout: 120)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             return nil
         }
+        try Task.checkCancellation()
         guard process.terminationStatus == 0 else { return nil }
         stderrHandle.synchronizeFile()
         let output = (try? String(contentsOf: stderrURL, encoding: .utf8)) ?? ""
         return Self.parseIntegratedLoudness(output)
     }
 
+    /// `ebur128`'s absolute gate: with no block above it the filter reports this floor.
+    static let absoluteGateLUFS = -70.0
+
     static func loudnessArguments(inputPath: String) -> [String] {
         ["-nostdin", "-hide_banner", "-i", inputPath, "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]
     }
 
     /// Reads the integrated loudness (`I:`) from the final `Summary:` block of
-    /// FFmpeg's `ebur128` filter. `nil` for silence (`-inf`) or unparsable output.
+    /// FFmpeg's `ebur128` filter. `nil` when no block passed the absolute gate
+    /// (it then reports the `-70.0` LUFS floor, or `-inf`) or the output is
+    /// unparsable, so below-gate noise is never treated as a measured level.
     static func parseIntegratedLoudness(_ stderr: String) -> Double? {
         guard let summary = stderr.range(of: "Summary:", options: .backwards) else { return nil }
         for line in stderr[summary.upperBound...].split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("I:"), trimmed.hasSuffix("LUFS") else { continue }
             let value = trimmed.dropFirst(2).dropLast(4).trimmingCharacters(in: .whitespaces)
-            guard let lufs = Double(value), lufs.isFinite else { return nil }
+            guard let lufs = Double(value), lufs.isFinite, lufs > absoluteGateLUFS else { return nil }
             return lufs
         }
         return nil

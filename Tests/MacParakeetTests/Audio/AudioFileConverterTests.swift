@@ -161,7 +161,7 @@ final class AudioFileConverterTests: XCTestCase {
         )
 
         XCTAssertTrue(args.contains(
-            "[0:a]volume=18.0dB,alimiter=limit=0.95:level=disabled,pan=stereo|c0=c0|c1=0*c0,adelay=0|0[a0];[1:a]pan=stereo|c0=0*c0|c1=c0,adelay=0|0[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[a]"
+            "[0:a]volume=18.0dB,alimiter=limit=0.95:level=disabled:latency=1,pan=stereo|c0=c0|c1=0*c0,adelay=0|0[a0];[1:a]pan=stereo|c0=0*c0|c1=c0,adelay=0|0[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[a]"
         ))
     }
 
@@ -182,8 +182,81 @@ final class AudioFileConverterTests: XCTestCase {
 
     func testIntegratedLoudnessIsNilForSilenceOrUnparsableOutput() {
         XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("Summary:\n\n    I:         -inf LUFS\n"))
+        // No block above the absolute gate: ebur128 reports the -70.0 floor, not -inf.
+        XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("Summary:\n\n    I:         -70.0 LUFS\n"))
         XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("no summary here"))
         XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("Summary:\n  Loudness range:\n    LRA: 4 LU\n"))
+    }
+
+    /// Runs the real FFmpeg: the limiter's lookahead must not shift the boosted
+    /// channel against the unboosted one.
+    func testBoostedChannelKeepsItsTimingAgainstTheUnboostedMix() throws {
+        guard let ffmpeg = try? BinaryBootstrap.requireRuntimeFFmpegPath() else {
+            throw XCTSkip("FFmpeg is not installed")
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("playback-timing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let micURL = dir.appendingPathComponent("mic.wav")
+        let systemURL = dir.appendingPathComponent("system.wav")
+        try Self.wavData(impulseAtSecond: 1.0, amplitude: 0.05).write(to: micURL)
+        try Self.wavData(impulseAtSecond: 2.0, amplitude: 0.05).write(to: systemURL)
+
+        func micOnsetMs(gains: AudioFileConverter.PlaybackGains) throws -> Double {
+            let out = dir.appendingPathComponent("mix-\(gains.microphoneDb).m4a")
+            let args = AudioFileConverter().ffmpegMixArguments(
+                inputPaths: [micURL.path, systemURL.path],
+                outputPath: out.path,
+                playbackGains: gains)
+            try Self.run(ffmpeg, args)
+            let pcm = try Self.run(
+                ffmpeg,
+                ["-nostdin", "-loglevel", "error", "-i", out.path, "-f", "f32le", "-ac", "2", "-"])
+            let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            let micChannel = stride(from: 0, to: samples.count, by: 2).map { samples[$0] }
+            let index = try XCTUnwrap(micChannel.firstIndex { abs($0) > 0.02 })
+            return Double(index) / 48.0
+        }
+
+        let unity = try micOnsetMs(gains: .unity)
+        let boosted = try micOnsetMs(gains: .init(microphoneDb: 18, systemDb: 0))
+        XCTAssertEqual(boosted, unity, accuracy: 1.0)
+    }
+
+    private static func wavData(impulseAtSecond: Double, amplitude: Double) -> Data {
+        let rate = 16_000
+        let count = rate * 4
+        var samples = [Int16](repeating: 0, count: count)
+        let start = Int(impulseAtSecond * Double(rate))
+        for i in start..<(start + 160) { samples[i] = Int16(amplitude * 32_767) }
+        var data = Data()
+        func append<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: Array("RIFF".utf8)); append(UInt32(36 + count * 2))
+        data.append(contentsOf: Array("WAVEfmt ".utf8)); append(UInt32(16))
+        append(UInt16(1)); append(UInt16(1)); append(UInt32(rate)); append(UInt32(rate * 2))
+        append(UInt16(2)); append(UInt16(16))
+        data.append(contentsOf: Array("data".utf8)); append(UInt32(count * 2))
+        for sample in samples { append(sample) }
+        return data
+    }
+
+    @discardableResult
+    private static func run(_ executable: String, _ arguments: [String]) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        return data
     }
 
     func testFFmpegMixArgumentsKeepLongestDualSourceDuration() {

@@ -453,6 +453,8 @@ already deleted.
 - `MeetingAudioRetentionSweeperTests`
 - `TranscriptionDeletionCleanupTests`
 - `TranscriptionRepositoryTests`
+- `AudioFileConverterTests` (playback leveling: deadband, boost cap, unity fallback,
+  limiter graph and timing)
 
 Focused coverage pins stable filenames, schema/schemaVersion, manifest path
 references, `meeting.md` frontmatter/sections, transcript essentials,
