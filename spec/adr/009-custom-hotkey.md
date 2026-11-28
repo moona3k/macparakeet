@@ -49,7 +49,7 @@ Community issue #17 requested modifier+key combos (e.g., Cmd+9) because Logitech
 1. **New `.chord` kind** added to `HotkeyTrigger.Kind` — stores `chordModifiers: [String]` (e.g. `["command"]`) alongside `keyCode`.
 2. **Release-any-part stops** — For hold-to-talk with Cmd+9, releasing either Cmd or 9 ends dictation.
 3. **Key swallowed, modifiers passed** — The trigger key event is swallowed; modifier flag changes pass through to the active app.
-4. **Required modifiers must be present** — Mask to 5 relevant bits (fn⌃⌥⇧⌘) before comparing. Caps Lock, NumPad, etc. are stripped.
+4. **Relevant modifier bits only** — Mask to 5 relevant bits (fn⌃⌥⇧⌘) before comparing. Caps Lock, NumPad, etc. are stripped. Exactness of modifier+key chords is settled by the 2026-10-12 amendment.
 5. **Fn allowed in key chords** — Fn+Space is supported as a custom hands-free dictation shortcut. The default dictation behavior is a shared bare-Fn gesture preset: double-tap Fn for hands-free and hold Fn for push-to-talk.
 6. **FnKeyStateMachine unchanged** — Key-agnostic. Chords generate role-specific down/up signals, including hands-free single-tap toggle and hold-to-talk.
 7. **Modifier names stored as `[String]`** — Not raw `CGEventFlags.rawValue` (has phantom bits). Readable JSON: `{"kind":"chord","keyCode":25,"chordModifiers":["command"]}`.
@@ -133,3 +133,40 @@ Hold-to-talk restoration is restricted to its owning trigger; input from the
 other accepted shortcuts does not interrupt a held take, while either
 ordinary hands-free shortcut can stop a persistent take. AI-polish remains a
 separate invocation policy. See `spec/contracts/dictation-shortcuts.md`.
+
+## Amendment: Exact modifier+key chords (2026-10-12)
+
+Issue #1237. A configured dictation chord such as ⌘D also fired for ⇧⌘D, and
+the key was swallowed. Dictation had matched "required modifiers are present,"
+which also tolerated the phantom fn bit on hardware F-keys. Meeting, file, and
+YouTube shortcuts already exact-matched and ignored only that phantom bit.
+
+Modifier+key chords now use that exact match (`chordEventMatches`) for
+both starting and swallowing. Extra Control, Option, Shift, Command, or Fn
+does not fire the chord, and the key reaches the front app. A function-family
+chord that does not require fn still ignores `NX_SECONDARYFNMASK` on its own
+key event. After the chord is down, release-any-part is unchanged: losing a
+required modifier or the trigger key stops push-to-talk, and adding a modifier
+does not. Tap recovery still asks whether the required modifiers remain down.
+
+
+## Amendment: Separate generated keyboard output from Fn admission (2026-10-30)
+
+Issue #1286 showed that a stale session key can indefinitely reject bare Fn.
+Native fault injection found that posting at the HID entry point contaminates
+both Quartz tables, regardless of source ID, and survives producer exit.
+Posting at the session entry point leaves HID key state unchanged.
+
+Application-generated keyboard input therefore uses marked session events, and
+bare-Fn key admission reads HID state. Own events are ignored before hotkey
+consumption or gesture/release bookkeeping. Custom-trigger, peer recovery,
+modifier flags, clipboard restoration, and layout resolution retain their
+existing policies. The streaming marker remains compatible.
+
+This prevents our own direct injection from creating the admission veto. It
+does not automatically repair old or third-party HID contamination: retain
+observed-release recovery, and never synthesize an unconditional release or
+expire real held keys. Physical input and Jump Desktop acceptance remain
+separate from the measured runner boundary. See the
+[experiment](../../docs/research/2026-10-30-1286-quartz-state/README.md) and
+[shortcut contract](../contracts/dictation-shortcuts.md).

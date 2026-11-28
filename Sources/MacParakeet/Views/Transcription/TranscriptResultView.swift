@@ -505,9 +505,29 @@ struct MeetingTranscriptProcessingPresentation: Equatable {
             return nil
         }
         return MeetingTranscriptProcessingPresentation(
-            title: "Transcribing meeting",
+            title: "Processing meeting",
             message:
-                "Your audio is saved. Final transcription is continuing in the background. You can leave this page and return later."
+                "Your audio is saved. Playback and transcription will be prepared in the background. You can leave this page and return later."
+        )
+    }
+}
+
+struct MeetingTranscriptRecoveryPresentation: Equatable {
+    let title: String
+    let message: String
+
+    static func make(
+        sourceType: Transcription.SourceType,
+        status: Transcription.TranscriptionStatus,
+        audioState: MeetingAudioFile.State
+    ) -> MeetingTranscriptRecoveryPresentation? {
+        guard sourceType == .meeting,
+            status == .error || status == .cancelled,
+            audioState == .sourcesSaved
+        else { return nil }
+        return MeetingTranscriptRecoveryPresentation(
+            title: status == .cancelled ? "Meeting processing stopped" : "Meeting processing failed",
+            message: "Your audio is saved. Retry to prepare playback and finish transcription."
         )
     }
 }
@@ -560,6 +580,7 @@ struct TranscriptResultView: View {
     @State private var copied = false
     @State private var copiedResultID: UUID?
     @State private var copiedButtonResultID: UUID?
+    @State private var omittedMeetingNotesNoticeResultID: UUID?
     @State private var copiedMessageId: UUID?
     @State private var hoveredMessageId: UUID?
     @State private var exportConfirmation: ExportConfirmation?
@@ -1017,6 +1038,7 @@ struct TranscriptResultView: View {
 
                 HStack {
                     Button {
+                        playerViewModel.cancelVideoPreparation()
                         withAnimation(DesignSystem.Animation.contentSwap) {
                             showVideoPanel = false
                         }
@@ -1543,8 +1565,12 @@ struct TranscriptResultView: View {
     }
 
     private var activeTranscription: Transcription {
-        guard let current = viewModel.effectiveCurrentTranscription, current.id == transcription.id else {
-            return transcription
+        var current = viewModel.effectiveCurrentTranscription.flatMap { $0.id == transcription.id ? $0 : nil }
+            ?? transcription
+        // Queue admission can precede the persisted processing status. Apply
+        // that pending state to both the banner and conflicting detail actions.
+        if viewModel.isRetryingMeetingFinalization(id: current.id) {
+            current.status = .processing
         }
         return current
     }
@@ -1635,7 +1661,8 @@ struct TranscriptResultView: View {
     }
 
     private var speakerCountValue: Int {
-        activeTranscription.speakers?.count ?? activeTranscription.speakerCount ?? 0
+        activeTranscription.speakers.map { SpeakerInfo.participants(in: $0).count }
+            ?? activeTranscription.speakerCount ?? 0
     }
 
     /// Meeting retranscription configures the diarized participants captured
@@ -1643,7 +1670,8 @@ struct TranscriptResultView: View {
     private var defaultRetranscriptionSpeakerCount: Int {
         guard activeTranscription.sourceType == .meeting else { return speakerCountValue }
         if let speakers = activeTranscription.speakers, !speakers.isEmpty {
-            return speakers.filter { $0.id != AudioSource.microphone.rawValue }.count
+            return SpeakerInfo.participants(in: speakers)
+                .filter { $0.id != AudioSource.microphone.rawValue }.count
         }
         return max(0, speakerCountValue - 1)
     }
@@ -2124,6 +2152,14 @@ struct TranscriptResultView: View {
 
                     if let presentation = meetingTranscriptProcessingPresentation {
                         meetingTranscriptProcessingState(presentation)
+                    } else if let presentation = meetingTranscriptRecoveryPresentation {
+                        meetingTranscriptRecoveryState(presentation)
+                    }
+                    if let error = viewModel.meetingFinalizationRetryErrors[activeTranscription.id] {
+                        Text(error)
+                            .font(DesignSystem.Typography.caption)
+                            .foregroundStyle(DesignSystem.Colors.errorRed)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     transcriptDocumentBody
@@ -2751,7 +2787,9 @@ struct TranscriptResultView: View {
                     Label("Save", systemImage: "checkmark")
                 }
                 .parakeetAction(.primaryProminent)
-                .disabled(transcriptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(
+                    transcriptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !TranscriptDetailActionAvailability.canEdit(status: activeTranscription.status))
             } else {
                 if speakerEditingAvailable, !editingSpeakers {
                     Button(action: beginSpeakerEditing) {
@@ -2788,6 +2826,7 @@ struct TranscriptResultView: View {
                         )
                     )
                     .help(transcriptEditHelp)
+                    .accessibilityIdentifier("transcript-detail-edit")
                 }
             }
         }
@@ -2847,6 +2886,43 @@ struct TranscriptResultView: View {
         MeetingTranscriptProcessingPresentation.make(
             sourceType: activeTranscription.sourceType,
             status: activeTranscription.status
+        )
+    }
+
+    private var meetingTranscriptRecoveryPresentation: MeetingTranscriptRecoveryPresentation? {
+        MeetingTranscriptRecoveryPresentation.make(
+            sourceType: activeTranscription.sourceType,
+            status: activeTranscription.status,
+            audioState: MeetingAudioFile.state(for: activeTranscription)
+        )
+    }
+
+    private func meetingTranscriptRecoveryState(
+        _ presentation: MeetingTranscriptRecoveryPresentation
+    ) -> some View {
+        VStack(alignment: .leading, spacing: DesignSystem.Spacing.sm) {
+            Label(presentation.title, systemImage: "exclamationmark.triangle")
+                .font(DesignSystem.Typography.body.weight(.semibold))
+                .foregroundStyle(DesignSystem.Colors.textPrimary)
+            Text(presentation.message)
+                .font(DesignSystem.Typography.body)
+                .foregroundStyle(DesignSystem.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Retry") {
+                let transcription = activeTranscription
+                Task { await viewModel.retryMeetingFinalization(transcription) }
+            }
+            .parakeetAction(.secondary)
+            .disabled(viewModel.onRetryMeetingFinalization == nil || editingTranscript || editingReadingTranscript)
+            .help(editingTranscript || editingReadingTranscript ? "Finish editing before retrying this meeting" : "Retry from saved meeting audio")
+            .accessibilityLabel("Retry meeting processing")
+            .accessibilityIdentifier("meeting-detail-retry")
+        }
+        .padding(DesignSystem.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: DesignSystem.Layout.rowCornerRadius)
+                .fill(DesignSystem.Colors.surfaceElevated)
         )
     }
 
@@ -2921,7 +2997,7 @@ struct TranscriptResultView: View {
             timestampedView(words: timestamps)
         } else if !transcriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             transcriptTextBlock
-        } else if meetingTranscriptProcessingPresentation == nil {
+        } else if meetingTranscriptProcessingPresentation == nil && meetingTranscriptRecoveryPresentation == nil {
             Text("No transcript available")
                 .foregroundStyle(DesignSystem.Colors.textSecondary)
         }
@@ -3479,162 +3555,163 @@ struct TranscriptResultView: View {
                     .font(DesignSystem.Typography.caption)
                     .foregroundStyle(DesignSystem.Colors.textSecondary)
                 }
-                FlowLayout(spacing: DesignSystem.Spacing.sm) {
-                    if promptResult.isContentUserEdited && !promptResultsViewModel.isEditingPromptResult(promptResult.id) {
-                        Text("Edited")
-                            .font(DesignSystem.Typography.caption.weight(.medium))
-                            .foregroundStyle(DesignSystem.Colors.textSecondary)
+                HStack(alignment: .center, spacing: DesignSystem.Spacing.sm) {
+                    if activeTranscription.sourceType == .meeting,
+                        let notice = MeetingResultNotesNotice.notice(
+                            status: promptResult.meetingNotesStatus,
+                            currentNotes: activeTranscription.userNotes
+                        )
+                    {
+                        omittedMeetingNotesNotice(notice, resultID: promptResult.id)
                     }
 
-                    if promptResultsViewModel.isEditingPromptResult(promptResult.id) {
-                        Button("Cancel") {
-                            promptResultsViewModel.cancelEditingPromptResult()
+                    FlowLayout(spacing: DesignSystem.Spacing.sm) {
+                        if promptResult.isContentUserEdited && !promptResultsViewModel.isEditingPromptResult(promptResult.id) {
+                            Text("Edited")
+                                .font(DesignSystem.Typography.caption.weight(.medium))
+                                .foregroundStyle(DesignSystem.Colors.textSecondary)
                         }
-                        .parakeetAction(.secondary)
-                        .controlSize(.small)
 
-                        Button("Save") {
-                            _ = promptResultsViewModel.saveEditingPromptResult()
-                        }
-                        .parakeetAction(.primary)
-                        .controlSize(.small)
-                        .disabled(!promptResultsViewModel.canSaveEditingPromptResult)
-                    } else {
-                        Button {
-                            startPromptContextAction { context in
-                                if let generationID = promptResultsViewModel.regeneratePromptResult(
-                                    promptResult,
-                                    transcript: context,
-                                    sourceCorrectionRevision: currentCorrectionRevision,
-                                    sourceTranscriptHash: currentSourceTranscriptHash
-                                ) {
-                                    viewModel.selectedTab = .generation(id: generationID)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: DesignSystem.Spacing.xs) {
-                                Image(systemName: "arrow.clockwise")
-                                Text("Regenerate")
-                            }
-                            .font(DesignSystem.Typography.caption)
-                        }
-                        .parakeetAction(transcriptChanged ? .primary : .secondary)
-                        .controlSize(.small)
-                        .help(
-                            !transcriptChanged && promptResult.sourceTranscriptHash == nil
-                                ? "The transcript version used for this result wasn’t recorded. Regenerate replaces it using the current transcript."
-                                : "Replace this result using the current transcript."
-                        )
-                        .disabled(
-                            promptNotesActionGate.isRunning || richContextLoader.preparingPromptContext
-                                || !promptResultsViewModel.canGeneratePromptResult
-                                || !promptResultsViewModel.canEditPromptResult(promptResult)
-                                || transcriptText.isEmpty
-                        )
-
-                        let isCopied = copiedButtonResultID == promptResultID
-                        Button {
-                            TranscriptResultActions.copyText(promptResult.content)
-                            copiedButtonResultID = promptResultID
-                            resultButtonCopiedResetTask?.cancel()
-                            resultButtonCopiedResetTask = Task {
-                                try? await Task.sleep(for: .seconds(1))
-                                copiedButtonResultID = nil
-                            }
-                        } label: {
-                            HStack(spacing: DesignSystem.Spacing.xs) {
-                                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                                Text(isCopied ? "Copied" : "Copy")
-                            }
-                            .font(DesignSystem.Typography.caption)
-                            .foregroundStyle(isCopied ? DesignSystem.Colors.successGreen : .primary)
-                        }
-                        .parakeetAction(.secondary)
-                        .controlSize(.small)
-
-                        if let sharing = shareManagement, AppFeatures.isShareLinksAvailable() {
-                            Button {
-                                prepareShare(using: sharing, selectedSummaryID: promptResult.id)
-                            } label: {
-                                Label("Share result…", systemImage: "square.and.arrow.up")
+                        if promptResultsViewModel.isEditingPromptResult(promptResult.id) {
+                            Button("Cancel") {
+                                promptResultsViewModel.cancelEditingPromptResult()
                             }
                             .parakeetAction(.secondary)
                             .controlSize(.small)
-                            .disabled(preparingShare || sharing.isBusy || !sharing.isConfigured)
-                        }
 
-                        Menu {
-                            Button("Markdown (.md)") {
-                                exportGenerationToDownloads(promptResult: promptResult, format: .md)
+                            Button("Save") {
+                                _ = promptResultsViewModel.saveEditingPromptResult()
                             }
-                            Button("Plain Text (.txt)") {
-                                exportGenerationToDownloads(promptResult: promptResult, format: .txt)
+                            .parakeetAction(.primary)
+                            .controlSize(.small)
+                            .disabled(!promptResultsViewModel.canSaveEditingPromptResult)
+                        } else {
+                            Button {
+                                startPromptContextAction { context in
+                                    if let generationID = promptResultsViewModel.regeneratePromptResult(
+                                        promptResult,
+                                        transcript: context,
+                                        sourceCorrectionRevision: currentCorrectionRevision,
+                                        sourceTranscriptHash: currentSourceTranscriptHash
+                                    ) {
+                                        viewModel.selectedTab = .generation(id: generationID)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: DesignSystem.Spacing.xs) {
+                                    Image(systemName: "arrow.clockwise")
+                                    Text("Regenerate")
+                                }
+                                .font(DesignSystem.Typography.caption)
                             }
-                        } label: {
-                            HStack(spacing: DesignSystem.Spacing.xs) {
-                                Image(systemName: "arrow.down.doc")
-                                Text("Export")
-                            }
-                            .font(DesignSystem.Typography.caption)
-                        }
-                        .menuStyle(.borderedButton)
-                        .tint(DesignSystem.Colors.tintNeutral)
-                        .controlSize(.small)
+                            .parakeetAction(transcriptChanged ? .primary : .secondary)
+                            .controlSize(.small)
+                            .help(
+                                !transcriptChanged && promptResult.sourceTranscriptHash == nil
+                                    ? "The transcript version used for this result wasn’t recorded. Regenerate replaces it using the current transcript."
+                                    : "Replace this result using the current transcript."
+                            )
+                            .disabled(
+                                promptNotesActionGate.isRunning || richContextLoader.preparingPromptContext
+                                    || !promptResultsViewModel.canGeneratePromptResult
+                                    || !promptResultsViewModel.canEditPromptResult(promptResult)
+                                    || transcriptText.isEmpty
+                            )
 
-                        Button(role: .destructive) {
-                            promptResultsViewModel.pendingDeletePromptResult = promptResult
-                        } label: {
-                            HStack(spacing: DesignSystem.Spacing.xs) {
-                                Image(systemName: "trash")
-                                Text("Delete")
+                            let isCopied = copiedButtonResultID == promptResultID
+                            Button {
+                                TranscriptResultActions.copyText(promptResult.content)
+                                copiedButtonResultID = promptResultID
+                                resultButtonCopiedResetTask?.cancel()
+                                resultButtonCopiedResetTask = Task {
+                                    try? await Task.sleep(for: .seconds(1))
+                                    copiedButtonResultID = nil
+                                }
+                            } label: {
+                                HStack(spacing: DesignSystem.Spacing.xs) {
+                                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                                    Text(isCopied ? "Copied" : "Copy")
+                                }
+                                .font(DesignSystem.Typography.caption)
+                                .foregroundStyle(isCopied ? DesignSystem.Colors.successGreen : .primary)
                             }
-                            .font(DesignSystem.Typography.caption)
-                        }
-                        .parakeetAction(.destructive)
-                        .controlSize(.small)
+                            .parakeetAction(.secondary)
+                            .controlSize(.small)
 
-                        Button {
-                            promptResultsViewModel.beginEditingPromptResult(promptResult)
-                            if promptResultsViewModel.isEditingPromptResult(promptResult.id) {
-                                Task { @MainActor in promptResultEditorFocused = true }
+                            if let sharing = shareManagement, AppFeatures.isShareLinksAvailable() {
+                                Button {
+                                    prepareShare(using: sharing, selectedSummaryID: promptResult.id)
+                                } label: {
+                                    Label("Share result…", systemImage: "square.and.arrow.up")
+                                }
+                                .parakeetAction(.secondary)
+                                .controlSize(.small)
+                                .disabled(preparingShare || sharing.isBusy || !sharing.isConfigured)
                             }
-                        } label: {
-                            HStack(spacing: DesignSystem.Spacing.xs) {
-                                Image(systemName: "pencil")
-                                Text("Edit")
+
+                            Menu {
+                                Button("Markdown (.md)") {
+                                    exportGenerationToDownloads(promptResult: promptResult, format: .md)
+                                }
+                                Button("Plain Text (.txt)") {
+                                    exportGenerationToDownloads(promptResult: promptResult, format: .txt)
+                                }
+                            } label: {
+                                HStack(spacing: DesignSystem.Spacing.xs) {
+                                    Image(systemName: "arrow.down.doc")
+                                    Text("Export")
+                                }
+                                .font(DesignSystem.Typography.caption)
                             }
-                            .font(DesignSystem.Typography.caption)
+                            .menuStyle(.borderedButton)
+                            .tint(DesignSystem.Colors.tintNeutral)
+                            .controlSize(.small)
+
+                            Button(role: .destructive) {
+                                promptResultsViewModel.pendingDeletePromptResult = promptResult
+                            } label: {
+                                HStack(spacing: DesignSystem.Spacing.xs) {
+                                    Image(systemName: "trash")
+                                    Text("Delete")
+                                }
+                                .font(DesignSystem.Typography.caption)
+                            }
+                            .parakeetAction(.destructive)
+                            .controlSize(.small)
+
+                            Button {
+                                promptResultsViewModel.beginEditingPromptResult(promptResult)
+                                if promptResultsViewModel.isEditingPromptResult(promptResult.id) {
+                                    Task { @MainActor in promptResultEditorFocused = true }
+                                }
+                            } label: {
+                                HStack(spacing: DesignSystem.Spacing.xs) {
+                                    Image(systemName: "pencil")
+                                    Text("Edit")
+                                }
+                                .font(DesignSystem.Typography.caption)
+                            }
+                            .parakeetAction(.secondary)
+                            .controlSize(.small)
+                            .disabled(!promptResultsViewModel.canEditPromptResult(promptResult))
                         }
-                        .parakeetAction(.secondary)
-                        .controlSize(.small)
-                        .disabled(!promptResultsViewModel.canEditPromptResult(promptResult))
                     }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
 
-                if transcription.sourceType == .meeting {
-                    switch promptResult.meetingNotesStatus {
-                    case .sent(let notes):
-                        DisclosureGroup("Meeting notes snapshot") {
-                            ScrollView {
-                                Text(notes)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .frame(maxHeight: 160)
+                if activeTranscription.sourceType == .meeting,
+                    case .sent(let notes) = promptResult.meetingNotesStatus
+                {
+                    DisclosureGroup("Meeting notes snapshot") {
+                        ScrollView {
+                            Text(notes)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .font(DesignSystem.Typography.caption)
-                        .foregroundStyle(DesignSystem.Colors.textSecondary)
-                    case .enabledWithoutNotes:
-                        meetingNotesStatusText(
-                            "No meeting notes were recorded for this result. Regenerate to use your current notes.")
-                    case .off:
-                        meetingNotesStatusText(
-                            "Meeting notes are off for this result. Enable ‘Include meeting notes as context’ in Manage Prompts, then generate a new result. Regenerate keeps the original setting."
-                        )
-                    case .notRecorded:
-                        meetingNotesStatusText("Meeting notes context was not recorded for this result.")
+                        .frame(maxHeight: 160)
                     }
+                    .font(DesignSystem.Typography.caption)
+                    .foregroundStyle(DesignSystem.Colors.textSecondary)
                 }
 
                 if promptResultsViewModel.isEditingPromptResult(promptResult.id) {
@@ -3674,11 +3751,61 @@ struct TranscriptResultView: View {
         )
     }
 
+    private func omittedMeetingNotesNotice(
+        _ notice: MeetingResultNotesNotice,
+        resultID: UUID
+    ) -> some View {
+        Button {
+            omittedMeetingNotesNoticeResultID =
+                omittedMeetingNotesNoticeResultID == resultID ? nil : resultID
+        } label: {
+            HStack(spacing: DesignSystem.Spacing.xs) {
+                Image(systemName: "info.circle")
+                Text(MeetingResultNotesNotice.title)
+            }
+            .font(DesignSystem.Typography.caption)
+            .foregroundStyle(DesignSystem.Colors.textSecondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("meeting-notes-omitted-notice")
+        .accessibilityLabel(MeetingResultNotesNotice.title)
+        .accessibilityHint(notice.explanation)
+        .help("Why these notes were left out of this result")
+        .popover(
+            isPresented: Binding(
+                get: { omittedMeetingNotesNoticeResultID == resultID },
+                set: { isPresented in
+                    if isPresented {
+                        omittedMeetingNotesNoticeResultID = resultID
+                    } else if omittedMeetingNotesNoticeResultID == resultID {
+                        omittedMeetingNotesNoticeResultID = nil
+                    }
+                }
+            ),
+            arrowEdge: .top
+        ) {
+            // The instruction stays in the popover. A caption in the result
+            // column is measured during the window minimum-size pass and can
+            // grow the meeting page past the screen.
+            Text(notice.explanation)
+                .font(DesignSystem.Typography.body)
+                .foregroundStyle(DesignSystem.Colors.textPrimary)
+                .multilineTextAlignment(.leading)
+                .frame(width: 320, alignment: .leading)
+                .padding(DesignSystem.Spacing.md)
+        }
+    }
+
     private func meetingNotesStatusText(_ message: String) -> some View {
+        // Do not use vertical fixedSize. A window minimum-size pass proposes a
+        // near-zero width, and fixedSize then reports the fully wrapped height
+        // of this caption. That height becomes the window minimum and the
+        // meeting page grows past the screen.
         Text(message)
             .font(DesignSystem.Typography.caption)
             .foregroundStyle(DesignSystem.Colors.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -4946,7 +5073,7 @@ struct TranscriptResultView: View {
             editableSegments: attribution?.editableSegments ?? [],
             effectiveTurnCards: (attribution?.speakers.isEmpty ?? true)
                 ? [] : identifiedEffectiveSpeakerTurnCards(attribution?.turns ?? []),
-            availableSpeakers: attribution?.speakers ?? [],
+            availableSpeakers: SpeakerInfo.participants(in: attribution?.speakers ?? []),
             isSpeakerEditing: editingSpeakers,
             isTimedTextEditingAvailable: timedTextEditingAvailable,
             isSpeakerActionDisabled: viewModel.isApplyingSpeakerCorrection,
@@ -5043,7 +5170,7 @@ struct TranscriptResultView: View {
         }
 
         Menu("Assign to…") {
-            ForEach(viewModel.speakerAttribution?.speakers ?? [], id: \.id) { speaker in
+            ForEach(SpeakerInfo.participants(in: viewModel.speakerAttribution?.speakers ?? []), id: \.id) { speaker in
                 Button(speaker.label) {
                     assignSelectedSegments(to: .speaker(id: speaker.id))
                 }
@@ -5245,6 +5372,7 @@ struct TranscriptResultView: View {
         let speakerStats = viewModel.speakerAttribution?.statistics
             ?? cachedSpeakerStats
         let mutationsDisabled = viewModel.speakerAttribution == nil || viewModel.isApplyingSpeakerCorrection
+            || viewModel.isRetryingMeetingFinalization(id: activeTranscription.id)
 
         VStack(alignment: .leading, spacing: DesignSystem.Spacing.md) {
             Button {
@@ -5352,7 +5480,10 @@ struct TranscriptResultView: View {
                             }
 
                             Menu("Merge into…") {
-                                ForEach(speakers.filter { $0.id != speaker.id }, id: \.id) { target in
+                                ForEach(
+                                    SpeakerInfo.participants(in: speakers).filter { $0.id != speaker.id },
+                                    id: \.id
+                                ) { target in
                                     Button(target.label) {
                                         viewModel.applySpeakerCorrection(
                                             .merge(

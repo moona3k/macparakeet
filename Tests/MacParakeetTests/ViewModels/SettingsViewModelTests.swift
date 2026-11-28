@@ -48,6 +48,19 @@ final class SettingsViewModelTests: XCTestCase {
     var youtubeDownloadsTestDir: URL!
     var meetingRecordingsTestDir: URL!
 
+    func testDictationURLControlRequiresSeparateOptInAndPersists() {
+        XCTAssertFalse(viewModel.dictationURLControlEnabled)
+        XCTAssertFalse(UserDefaultsAppRuntimePreferences.dictationURLControlEnabled(defaults: testDefaults))
+        viewModel.meetingURLControlEnabled = true
+        XCTAssertFalse(viewModel.dictationURLControlEnabled)
+        viewModel.dictationURLControlEnabled = true
+        XCTAssertTrue(UserDefaultsAppRuntimePreferences.dictationURLControlEnabled(defaults: testDefaults))
+        XCTAssertTrue(SettingsViewModel(defaults: testDefaults).dictationURLControlEnabled)
+        viewModel.dictationURLControlEnabled = false
+        XCTAssertFalse(UserDefaultsAppRuntimePreferences.dictationURLControlEnabled(defaults: testDefaults))
+        XCTAssertTrue(viewModel.meetingURLControlEnabled)
+    }
+
     func testMeetingURLControlRequiresExplicitOptInAndPersists() {
         XCTAssertFalse(viewModel.meetingURLControlEnabled)
         XCTAssertFalse(UserDefaultsAppRuntimePreferences.meetingURLControlEnabled(defaults: testDefaults))
@@ -391,6 +404,30 @@ final class SettingsViewModelTests: XCTestCase {
             return setting
         }
         XCTAssertEqual(settings, [.startMeetingsMuted, .startMeetingsMuted])
+    }
+
+    func testMeetingActivityReminderDefaultsOffAndPersistsPromptMode() {
+        XCTAssertEqual(viewModel.meetingActivityDetectionMode, .off)
+        viewModel.meetingActivityDetectionMode = .prompt
+        XCTAssertEqual(testDefaults.string(forKey: MeetingActivityDetectionPreferences.modeKey), "prompt")
+        viewModel.meetingActivityDetectionMode = .off
+        XCTAssertEqual(testDefaults.string(forKey: MeetingActivityDetectionPreferences.modeKey), "off")
+    }
+
+    func testMeetingActivityExperimentalAutoStartBecomesPromptAndUnknownBecomesOff() {
+        // Match the persisted enum value rather than relying on a display title.
+        testDefaults.set(
+            MeetingActivityDetectionMode.autoStart.rawValue, forKey: MeetingActivityDetectionPreferences.modeKey)
+        let restored = SettingsViewModel(defaults: testDefaults)
+        XCTAssertEqual(restored.meetingActivityDetectionMode, .prompt)
+        testDefaults.set("future-unknown", forKey: MeetingActivityDetectionPreferences.modeKey)
+        XCTAssertEqual(SettingsViewModel(defaults: testDefaults).meetingActivityDetectionMode, .off)
+    }
+
+    func testActivityDetectionTriggerPreservesMeetingStartAndOperationAttribution() {
+        XCTAssertEqual(MeetingStartContext.TriggerKind(.activityDetection), .activityDetection)
+        XCTAssertEqual(TelemetryMeetingOperationTrigger(.activityDetection), .activityDetection)
+        XCTAssertEqual(TelemetryMeetingRecordingTrigger.activityDetection.rawValue, "activity_detection")
     }
 
     func testMeetingAutoStopPersistsEmitsTelemetryAndPostsNotification() {
@@ -819,7 +856,7 @@ final class SettingsViewModelTests: XCTestCase {
                         uid: "builtin-zed",
                         name: "Zed Built-In Mic",
                         transportType: kAudioDeviceTransportTypeBuiltIn
-                    )
+                    ),
                 ]
             },
             defaultInputDeviceUIDProvider: { "builtin-zed" }
@@ -1834,6 +1871,39 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.screenRecordingGranted)
     }
 
+    func testRefusedScreenRecordingRequestOpensSystemSettings() {
+        // After a denial the system request returns false without a prompt,
+        // so Allow must lead to System Settings instead of doing nothing.
+        mockPermissions.screenRecordingPermission = false
+        mockPermissions.requestScreenRecordingResult = false
+        viewModel.configure(
+            permissionService: mockPermissions,
+            dictationRepo: mockRepo,
+            entitlementsService: entitlements,
+            checkoutURL: nil
+        )
+
+        viewModel.requestScreenRecordingAccess()
+
+        XCTAssertEqual(mockPermissions.openScreenRecordingSettingsCallCount, 1)
+    }
+
+    func testGrantedScreenRecordingRequestStaysInApp() {
+        mockPermissions.screenRecordingPermission = false
+        mockPermissions.requestScreenRecordingResult = true
+        viewModel.configure(
+            permissionService: mockPermissions,
+            dictationRepo: mockRepo,
+            entitlementsService: entitlements,
+            checkoutURL: nil
+        )
+
+        viewModel.requestScreenRecordingAccess()
+
+        XCTAssertTrue(mockPermissions.screenRecordingPermission, "Allow must make the system request")
+        XCTAssertEqual(mockPermissions.openScreenRecordingSettingsCallCount, 0)
+    }
+
     func testRefreshPermissionsUpdatesNotGrantedState() async throws {
         mockPermissions.microphonePermission = .denied
         mockPermissions.accessibilityPermission = false
@@ -1958,7 +2028,7 @@ final class SettingsViewModelTests: XCTestCase {
 
     func testClearAllDictationsRefreshesStats() {
         mockRepo.dictations = [
-            Dictation(durationMs: 1000, rawTranscript: "Test"),
+            Dictation(durationMs: 1000, rawTranscript: "Test")
         ]
 
         viewModel.configure(
@@ -2050,7 +2120,7 @@ final class SettingsViewModelTests: XCTestCase {
 
     func testResetLifetimeStatsCallsRepo() {
         mockRepo.dictations = [
-            Dictation(durationMs: 1000, rawTranscript: "One"),
+            Dictation(durationMs: 1000, rawTranscript: "One")
         ]
 
         viewModel.configure(

@@ -54,6 +54,16 @@ final class DictationFlowCoordinator {
     /// instead.
     var isDictationActive: Bool { overlayController != nil }
 
+    /// Meeting prompts must also defer during entitlement checks before the
+    /// overlay exists, and until the dictation result has finished pasting.
+    var isBusyForMeetingRecording: Bool {
+        Self.isBusyForMeetingRecording(for: stateMachine.state)
+    }
+
+    static func isBusyForMeetingRecording(for state: DictationFlowState) -> Bool {
+        state != .idle
+    }
+
     /// Preferred menu bar icon state for dictation, derived from flow state.
     /// Returns nil when dictation has no visual preference and global resolver
     /// should fall through to other subsystems (e.g. file transcription).
@@ -134,9 +144,9 @@ final class DictationFlowCoordinator {
 
     static func streamingPartialInsertMessage(copiedToClipboard copied: Bool) -> String {
         if copied {
-            return "Some text was inserted. The full transcript is on the clipboard."
+            return "Dictation did not finish. The full transcript is on the clipboard."
         }
-        return "Some text was inserted, but the clipboard could not be updated."
+        return "Dictation did not finish, and the clipboard could not be updated."
     }
 
     /// Set after init; updated when dictation hotkey managers are recreated.
@@ -492,6 +502,17 @@ final class DictationFlowCoordinator {
         sessionIsPractice = isPracticeTarget()
         sessionAIFormatterEnabled = aiFormatterEnabled
         return true
+    }
+
+    func handleURLCommand(_ command: DictationURLCommand) {
+        switch command.action(for: stateMachine.state) {
+        case .start:
+            startDictation(mode: .persistent, trigger: .urlControl)
+        case .stop:
+            stopDictation()
+        case nil:
+            break
+        }
     }
 
     func stopDictation() {

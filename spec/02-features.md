@@ -12,6 +12,17 @@ See [00-vision.md](./00-vision.md) for positioning and market context.
 
 ---
 
+## Dictation URL controls (development)
+
+Settings → Capture → Dictation adds a separate default-off **Allow dictation
+control from links** switch. `macparakeet://dictation/start`, `/stop`, and
+`/toggle` let automation tools use the normal hands-free capture and insertion
+flow without synthesizing hotkeys. Any app or website can invoke links while
+enabled. Repeated starts preserve active work; processing, undo, and pending
+paste are protected. Use background delivery and keep the target field focused.
+See the [URL contract](contracts/dictation-url-control-v1.md) for exact state,
+permission, focus, validation, and cold-launch semantics.
+
 ## Explicit Voice Control (development)
 
 Voice Control is an opt-in surface separate from ordinary dictation. Hold its
@@ -191,11 +202,20 @@ Legacy default installs using `Fn+Space` hands-free plus `Fn` push-to-talk migra
 - The built-in bare-`Fn` gesture uses a listen-only `CGEvent` tap: Fn and every
   observed cancellation event pass through unchanged. Other configurable
   hotkeys retain their established active-tap behavior.
-- Built-in Fn is admitted only when a combined-session snapshot shows no
-  pre-held non-Fn modifier or ordinary physical key. A key the tap has seen
+- Built-in Fn is admitted only when the incoming event's flags show no non-Fn
+  modifier and an HID-state snapshot shows no pre-held ordinary physical key.
+  Tap recovery and synchronization read combined-session modifier flags.
+  A key the tap has seen
   released since it last saw that key go down no longer counts, because an app
   that posts a keyDown without its keyUp can leave the snapshot reporting the
-  key held indefinitely. Tap-disable recovery trusts the snapshot again.
+  key held indefinitely when posted upstream at the HID entry point.
+  Tap-disable recovery trusts the HID snapshot again. Our paste, post-paste
+  actions, copy/replacement, and Unicode insertion are marked and posted at
+  the session entry point, downstream of HID state; they cannot masquerade
+  as physical input or create a release exception. Stale session-only keys
+  do not veto Fn, including after relaunch. Pre-existing/upstream HID
+  contamination still needs an observed unmarked release; the app never
+  fabricates a key-up or expires a physically held key.
   Rejections are logged with the held key codes (`dictation_hotkey_fn_rejected`). A latched Caps Lock state
   alone is allowed because it does not prove the physical key remains held;
   an observed Caps Lock transition still cancels. While Fn is held, every
@@ -213,7 +233,7 @@ Legacy default installs using `Fn+Space` hands-free plus `Fn` push-to-talk migra
 - `HotkeyTrigger` struct with `.modifier` / `.keyCode` / `.chord` / `.modifierChord` kind discriminator (see ADR-009)
 - Modifier triggers: `flagsChanged` events with `CGEventFlags` mask, bare-tap filtering
 - KeyCode triggers: `keyDown`/`keyUp` events with event swallowing, edge detection via `triggerKeyIsPressed` boolean
-- Modifier+key chord triggers: require ALL modifier flags present on `keyDown` of the trigger key. Hold-to-talk chord triggers use release-any-part behavior: releasing either the trigger key or any required modifier stops dictation. `chordModifierReleased` flag prevents double-fire when modifier is released while trigger key is still held.
+- Modifier+key chord triggers: on `keyDown` of the trigger key, the five relevant modifiers (fn, control, option, shift, command) must match the configured set exactly. Caps Lock and other non-relevant bits stay ignored. A function-family chord that does not itself require fn also ignores the phantom fn bit macOS sets on that key's own event. Extra real modifiers do not fire the chord, and that key is delivered to the front app. The decision belongs to the initial key-down of a press: auto-repeats keep it until key-up, so adding a modifier does not cancel an accepted hold and releasing one cannot start a press that was already rejected. Once the chord is down, hold-to-talk still uses release-any-part: releasing the trigger key or any required modifier stops dictation, and pressing an additional modifier does not. `chordModifierReleased` prevents a second stop when the modifier is released while the trigger key is still held. Tap recovery still treats the chord as held when the trigger key and its required modifiers are down.
 - Modifier-only chord triggers: require an exact set of 2+ chord-eligible modifiers before emitting the same key-agnostic gesture signals as single-key triggers. Generic and side-specific variants are persisted distinctly, and overlap checks block ambiguous assignments.
 - Edge detection: only fire on actual transitions of the target key state
 - Bare-tap filtering (modifiers only): if a regular key is pressed while the modifier is held (e.g., Ctrl+C), the release is not counted as a tap — prevents keyboard shortcuts from triggering dictation
@@ -296,7 +316,7 @@ if restoresClipboard {
 ```
 
 Optional **Streaming cursor** (Settings → Dictation, default off) types the finished
-transcript into the focused app with a duration-capped Unicode HID stream.
+transcript into the focused app with a duration-capped Unicode session-event stream.
 Reduce Motion, non-ASCII-capable IMEs, and text containing newline/tab still
 paste. A user key or click flushes remainder before the user event is
 delivered. ⌘Z may undo in pieces. See issue #449.
@@ -402,6 +422,7 @@ Space is always reserved for the tooltip (opacity toggle, not conditional render
 - [x] Accessibility permission prompted gracefully on first use
 - [x] Audio saved to disk (if storage enabled in settings)
 - [x] Optional default-off start/stop capture cues (`playDictationCaptureSounds`): the start cue plays once capture is live, and every start cue gets one stop cue when that mic capture ends (stop, cancel, or discard, usable or not). A take that never went live, including release during start, plays neither. If a newer take goes live before the older capture finishes closing, the newer start cue replaces the older stop cue.
+- [x] Independent start/stop sound choices and volumes: macOS defaults (Tink/Pop at 40%), original Bloom/Gong pairs, silence, or an imported WAV/AIFF/MP3/M4A/CAF file. Settings provides preview, import, and reset controls. Imports are copied into app storage and limited to 5 MB and 5 seconds; unavailable files fall back to the system cue. Saved Handy Pop/Marimba choices map to Bloom without changing volumes or the master toggle. See [dictation sounds](../docs/dictation-sounds.md).
 - [x] Optional default-off preserve of cancelled dictations (`preserveDiscardedDictations`) saves the transcript to History without pasting. Requires Save dictation history. Cancellation before the completed-row commit discards by default; preservation retains only a `cancelled` row, never a completed take or completion statistics. Late STT/formatter results must obey this policy. Menu-bar Paste Last / Recent Dictations stay completed-only. After the completed-row commit (including formatter-metadata persistence and the success-display delay), cancellation suppresses delivery but does not revoke the committed take, its statistics, or its success outcome.
 - [x] A take whose transcription fails after capture keeps its recording in History as a failed row (`status = error`) instead of deleting it, and the overlay says so. Requires Save dictation history. Cancellation and no-speech results are still discarded. The recording stays until a retry succeeds or the user deletes the row, even when Save audio is off.
 
@@ -1038,7 +1059,7 @@ Important constraints:
 - formatter skips empty or whitespace-only input before prompt resolution or any provider call, so a model response can never become transcript content when STT produces no transcript text (#855)
 - formatter routing is per-surface: "Use for transcripts" (file/URL/meeting, default off) and "Use for dictation" (default off) toggles in AI settings, each ANDed with provider availability (#408, #493). Those toggles control enablement; cleanup and meeting analysis model routes follow [ADR-032](adr/032-llm-task-group-routing.md): inherit the default AI route or pick a general LLM route per task.
 - an optional **AI-polished dictation** shortcut (default unset) requests the formatter for that utterance when an AI provider is saved. The choice is captured at recording start, so a Settings change mid-utterance cannot flip it.
-- transcription formatter input is capped at `AIFormatter.maxTranscriptionInputChars` (20k chars); longer transcripts (hour-long meetings) skip straight to deterministic cleanup because a full-rewrite response can stall slow providers until timeout (#493)
+- transcription cleanup runs for a meeting of any length. One provider response cannot hold an hour-long rewrite, so the transcript is cleaned in successive sections of at most 12,000 characters, split on a paragraph, sentence, or word boundary, then joined. Each section still has to finish inside the 300-second body wait (#493, #1253). A 30-second wait previously failed cleanups of about seven minutes or longer and reported the timeout as a connection failure. Anthropic sections that no longer fit the inherited 4096-token default ask for up to 16384. Other providers keep their own output default, so a reasoning model's hidden tokens are not squeezed into that allowance.
 - dictation formatter prompts route through local exact-app profiles, local coarse-category profiles, built-in coarse-category smart defaults, and then the dictation formatter prompt
 - built-in smart defaults are user-controllable: a master switch plus per-category switches (UserDefaults-backed `AIFormatterSmartDefaultsPolicy`), and every built-in prompt is readable in Settings even when the master switch is off; with the tier off, zero-profile prompt selection is byte-for-byte the dictation fallback-prompt behavior
 - file/URL/meeting transcription uses a separate transcript formatter prompt (paragraph-oriented built-in default). A customized pre-split shared prompt is copied into both; new installs get two different built-ins. Both remain opt-in via the routing toggles and share the cleanup model route ([ADR-032](adr/032-llm-task-group-routing.md))
@@ -1056,7 +1077,7 @@ Important constraints:
 - [x] Formatter supports dictation and file/YouTube transcription flows
 - [x] Formatter supports meeting transcription (meeting finalization shares `completeTranscription`)
 - [x] Transcripts and dictation have independent routing toggles in AI settings (#493)
-- [x] Transcription formatter skips inputs over the length cap instead of stalling finalization for the full provider timeout (#493)
+- [x] Transcription cleanup covers a meeting of any length by cleaning successive sections that each fit one provider response (#493, #1253)
 - [x] Formatter uses the configured provider or local CLI through shared LLM infrastructure
 - [x] Formatter prompt is editable and resettable from settings
 - [x] Transcripts and dictation have independent formatter prompts in AI settings
@@ -1119,28 +1140,21 @@ Important constraints:
 - Add, edit, delete, enable/disable custom words
 - Add, edit, delete text snippets
 - Use count tracking for snippets (helps users know which are active)
-- Accessible from Settings view ("Manage Custom Words...", "Manage Text Snippets...")
+- Accessible at the top of Vocabulary in both Raw and Clean modes. Word corrections opens Manage words; Text snippets opens Manage snippets.
 - Import/export the combined vocabulary backup (custom words + snippets) from
   the Vocabulary panel and CLI.
 
-**Settings integration (v0.2 additions):**
-
-```
-│ PROCESSING                                                       │
-│ ┌──────────────────────────────────────────────────────────────┐ │
-│ │ Default mode:  ( ) Raw  (•) Clean  ( ) Formal               │ │
-│ │                                                              │ │
-│ │ [Manage Custom Words...]        12 words                     │ │
-│ │ [Manage Text Snippets...]       5 snippets                   │ │
-│ └──────────────────────────────────────────────────────────────┘ │
-```
+**Vocabulary integration:** saved words and snippets lead the page, followed by
+Backup & Restore and processing settings. Opening a manager does not enable
+Clean mode. Word loading distinguishes unknown, failed, and successfully empty
+states; failed reads offer Retry and preserve the last loaded rows.
 
 **Acceptance criteria:**
 - [x] Can add/edit/delete/toggle custom words
 - [x] Can add/edit/delete text snippets
 - [x] Use count displayed and updated for snippets
 - [x] Changes take effect immediately for next dictation
-- [x] Settings link opens management views
+- [x] Vocabulary management remains accessible in Raw and Clean modes
 - [x] Default processing mode configurable
 - [x] Combined vocabulary import/export is available from the Vocabulary panel and CLI
 - [x] Import can replace the entire vocabulary in one transaction, with a preview of removals and rollback on failure
@@ -1304,7 +1318,8 @@ Overlay shows selected text preview (truncated) so the user confirms the right t
 ### Ask Workspace (development; ADR-034)
 
 > Status: **Implemented in development; release qualification is separate.**
-> The stable app remains 0.8.7.
+> Whether a published app exposes it follows `askWorkspaceEnabled` in the
+> `spec/README.md` release/flag table.
 
 Ask is a top-level destination for saved conversations over up to 32 explicitly
 selected completed Library transcripts. Users can start from Library's **Ask
@@ -1559,7 +1574,8 @@ are unaffected.
 - Automatic detection uses Nemotron 3 `fast128`, with up to eight speakers per analyzed source. Explicit speaker-count constraints and experimental voice profiles retain Community-1 (pyannote segmentation, WeSpeaker v2 embeddings and VBx clustering).
 - Current source pins FluidAudio 0.17.7, whose Community-1 fixes stop digital silence from splitting speakers (ADR-010 2026-10-08). The matched evaluation records improved speaker identity/counts alongside worse results on some distant-microphone recordings; it is not a universal accuracy improvement (ADR-010).
 - Setup prepares both the ~199 MB Nemotron model and ~130 MB Community-1 assets for offline use. Upgrading an old, unmarked Community-1 cache requires one connected setup to obtain the revision-pinned assets.
-- Runs after ASR completes and merges speaker segments with word-level timestamps by time overlap. Isolated one-word flips and unlabeled gaps inherit a speaker only when both neighboring runs agree (ADR-010 2026-09-15).
+- Runs after ASR completes and merges speaker segments with word-level timestamps by time overlap. Unlabeled gaps inherit a speaker only when both neighboring runs agree. A one-word turn that already has another speaker is kept (ADR-010 2026-10-12; supersedes the 2026-09-15 singleton collapse).
+- In a diarized meeting, system-track words that no cluster claims appear as `Unattributed`, not as another `Others` speaker, and do not count toward the speaker count or the re-transcription default (#1228).
 - Diarization is non-fatal — if it fails, ASR result is still persisted without speaker data
 - Automatic IDs (`"S1"`, `"S2"`) belong to one transcript version. User corrections are stored separately and resolved into effective attribution for display, search, exports, artifacts and AI; IDs are not cross-file or retranscription identity.
 - Nemotron retains overlapping speaker activity; the word merger still assigns at most one speaker per word. Community-1 retains exclusive output and can leave overlap-zone words unassigned.
@@ -1603,7 +1619,7 @@ are unaffected.
   usable timing. Its replacement is explicitly untimed and is never silently
   aligned to automatic words.
 
-**Reading-view additions (development source, after 0.8.7):**
+**Reading-view additions (text editing shipped in 0.8.8; find and replace shipped in 0.8.10):**
 
 - The Text view of a timed transcript has **Edit**. It opens the same passages
   for rewriting or removal, then **Done** saves them as one `reviseText`
@@ -1825,15 +1841,19 @@ Embedded video/audio playback, split-pane detail view, synced transcript highlig
 
 > Status: **IMPLEMENTED**
 
-**What:** Embedded playback for YouTube videos (HLS streaming) and local audio/video files. Split-pane layout with video on the left and tabbed content on the right.
+**What:** Embedded playback for YouTube videos and local audio/video files. Split-pane layout with video on the left and tabbed content on the right.
 
 **Acceptance criteria:**
-- [x] YouTube videos play via HLS streaming (yt-dlp URL extraction + AVPlayer)
+- [x] YouTube videos use direct combined-stream playback when available (yt-dlp URL extraction + AVPlayer)
+- [x] Separate H.264 MP4 video and AAC M4A audio can be downloaded on demand and combined into a temporary playback file; preparation stages are shown while loading
 - [x] Local video files play via AVPlayer
 - [x] Audio-only files show a 44px horizontal scrubber bar instead of video
 - [x] Playback mode auto-detected (video/audio/none)
 - [x] MediaPlayerViewModel with play/pause, seek, 10Hz time sync
 - [x] Video panel collapsible (full → hidden)
+
+The [YouTube video playback contract](contracts/youtube-video-playback.md) defines
+format selection, temporary-file ownership, cancellation, and retained-audio safety.
 
 ### F25: Synced Transcript & Timestamps
 
@@ -1862,6 +1882,25 @@ Embedded video/audio playback, split-pane detail view, synced transcript highlig
 - [x] Meeting cleanup supports both full deletion and `Remove Audio Only...`; optional notes, AI results, and chats are removed only by full meeting deletion
 
 Visible transcription titles are source-aware. Meeting rows use their meeting `fileName`. Local file rows use a non-empty user `titleOverride` when explicitly renamed, then the original media `fileName`; transcript-derived opening words never replace that source identity. URL rows retain the non-empty `titleOverride`, `derivedTitle`, then `fileName` fallback. Library cards, detail headers, title sort, agent-facing title fields, and GUI export filename suggestions use that effective title. Search still matches the override, original filename, derived title, and transcript content. `macparakeet-cli history rename --title` uses the same gates: meetings update `fileName`, local files update `titleOverride`, and URL/podcast rows are rejected. Public CLI exact-name lookup and export defaults remain tied to `fileName`.
+
+Automatic meeting titles replace only fallback names, with AI generation enabled
+and enough transcript context. The prompt requests 2–8 words, but validation
+accepts longer titles within 70 characters so languages with more short words
+retain a complete title. Topic years (for example, `2027 Budget Review`) are
+allowed; generic, multiline, date/time, and overlong responses are rejected.
+Appending only a year to a generic label (for example, `Meeting 2027`) does not
+make it a useful title. A recording named from a saved calendar event keeps that
+name, including months or clock times. A probable calendar match that did not
+name the recording, or an empty event title, still allows a fallback recording
+name to be replaced.
+Connection, timeout, and Local CLI failures receive one retry after a one-second
+pause. CLI errors are unstructured, so the bounded retry can also repeat a
+permanent CLI failure. Cancellation and opt-out stop further attempts; custom
+titles and names adopted from confirmed calendar selections keep their protection.
+Probable calendar matches do not suppress generation, even if their name
+coincides with the recording’s default timestamp title. Rejection diagnostics use
+persisted, content-free reason codes. This does not add a manual title action or
+regenerate titles when a saved summary is rerun.
 
 ### F27: Home Page Redesign
 
@@ -2196,7 +2235,7 @@ authoritative transcript and is unchanged by this live-preview strategy.
 
 ## v0.7 Features (Meeting Reliability & Detection)
 
-> Status: **MIXED** — F44 / ADR-023 auto-stop Phases A+B are enabled in the v0.7 release train, with the per-user setting defaulting off. F45 / ADR-024 detection Phases A+B remain behind a default-off flag with no UI/coordinator wiring. F46 / ADR-025 implements direct source-lifecycle recovery, actionable warnings, and frame-derived capture reports; VAD transcript-gap repair remains proposed. See the canonical [release/flag status](README.md#release-channels-and-feature-flags) rather than inferring stable availability from implementation.
+> Status: **MIXED** — F44 / ADR-023 auto-stop Phases A+B are enabled in the v0.7 release train, with the per-user setting defaulting off. F45 / ADR-024 now adds an opt-in recording prompt in development source; the user preference defaults off. F46 / ADR-025 implements direct source-lifecycle recovery, actionable warnings, and frame-derived capture reports; VAD transcript-gap repair remains proposed. See the canonical [release/flag status](README.md#release-channels-and-feature-flags) rather than inferring stable availability from implementation.
 
 ### F44: Activity-Based Meeting Auto-Stop
 
@@ -2206,9 +2245,16 @@ authoritative transcript and is unchanged by this live-preview strategy.
 
 ### F45: Activity-Based Meeting Detection
 
-> Status: **PARTIAL IMPLEMENTATION** — ADR-024 Phases A+B implement the CoreAudio process attribution collector, CoreMediaIO camera activity collector, shared signal snapshot types, trust-tiered app registry, detection mode, and pure detector tests behind `AppFeatures.meetingActivityDetectionEnabled = false`. Coordinator/UI wiring, prompt/auto-start telemetry, and ADR-023 auto-stop attribution remain proposed.
 
-**What:** Recognize an *unscheduled* live meeting from metadata-only on-device signals — per-process CoreAudio audio attribution (which app holds the mic, never the audio itself), CoreMediaIO camera activity, and a recognized conferencing-app/URL registry — fused conservatively so camera alone (e.g. Photo Booth) never triggers, with the app's own capture excluded from the signals. Phases A+B ship the metadata-only collectors and pure policy foundation only; they do not start observers at runtime or show prompts while the flag remains off. Later phases offer to record ("Record this meeting?"), with opt-in auto-start as a separate mode. Extends ADR-017's calendar-only trigger to ad-hoc calls and someone-else's invites. Metadata-only / local-first, opt-in, default off, gated by `AppFeatures.meetingActivityDetectionEnabled`. The same signal layer feeds F44 auto-stop.
+> Status: **IMPLEMENTED AS OPT-IN BETA FOR THE NEXT APP RELEASE; PER-USER DEFAULT OFF** — the runtime coordinator and Record / Not now panel are wired. Activity-based automatic recording and auto-stop attribution remain separate future work.
+
+**What:** Settings → Capture → Meetings → “Remind me to record meetings” enables opt-in **Beta** local call reminders. Legacy experimental auto-start preferences resolve to prompt mode; this feature never automatically records a detected call. Dedicated conferencing apps qualify through microphone ownership; Slack requires microphone and output activity. Browsers require an actual recognized Meet, Zoom, or Teams room URL plus microphone attribution. A visible Google Meet Leave call control can confirm an in-call room without microphone ownership, supporting muted joins. Browser URL/control metadata comes from existing macOS Accessibility access; unavailable or inaccessible tabs can limit detection. No transcript, page text, audio, or camera frames are read for detection.
+
+The nonactivating, keyless panel offers separate **Record** and **Not now** controls for pointer and Accessibility actions; the reminder does not take keyboard focus or intercept Return or Escape in the meeting app. Record uses the normal recording path and permission handling, so choosing it may bring up the live recording panel and permission prompts. Prompts wait during onboarding, quit preparation, dictation, and recording; callbacks are tied to the still-current call, and authorized termination cancels pending requests. Three seconds of stable evidence establishes a candidate. A shown/dismissed call is remembered through transient gaps and existing recordings, and becomes eligible again after an observed end/pre-join transition or a distinct room. Native sessions reset when all previously observed instances exit or are replaced; otherwise microphone absence uses a 30-second grace period. Separate calls in the same still-running native process within that grace cannot be distinguished from mute/reconnect and may share suppression. Successful capture consumes the confirmed room or sole observed candidate, while failed/cancelled starts and other ambiguous concurrent calls do not consume reminders. A running browser with unavailable tab metadata preserves dismissal suppression without authorizing a stale Record action. Browser metadata polling reconciles stable signals so a quiet call does not depend on a second microphone event.
+
+A Zoom or Teams pre-join tab suppresses reminders for the same room in other tabs of that browser. Microphone ownership is browser-wide, so another document without a visible Join control cannot prove an active call. Close the duplicate pre-join tab to restore eligibility; positive Google Meet in-call evidence already overrides this veto.
+
+Calendar-based reminders and activity-based auto-stop retain their own settings. This feature does not automatically record a call. Browser Accessibility exposure and localized controls need real-device qualification. Meet Leave-call and Meet/Teams pre-join matching currently cover English and Polish fixtures; Zoom pre-join matching covers English “Join meeting” only. Muted Meet joins in other UI languages may be missed. Unrecognized or inaccessible pre-join controls can also allow browser microphone-preview activity to produce an early reminder. Recording still requires choosing Record; merely opening a meeting URL does not establish that a person has joined.
 
 ### F46: Meeting Capture Reliability — Mic-Health Watchdog + Coverage Repair
 
@@ -2328,7 +2374,7 @@ surface against the [canonical status table](README.md#release-channels-and-feat
 | Escape cancels dictation | Default-on Dictation setting (`escapeCancelsDictation`). Off leaves Escape for other apps and does not cancel a live dictation. Pending gestures that have not started a take still clear. | [F1](02-features.md#f1-system-wide-dictation) |
 | Preserve discarded dictations | Default-off Dictation setting (`preserveDiscardedDictations`). Cancel and undo-window expiry transcribe into History as `cancelled` instead of deleting. Requires Save dictation history. Nothing is pasted, and menu-bar Paste Last / Recent Dictations stay completed-only. Voice stats still count only completed takes. | [F1](02-features.md#f1-system-wide-dictation) |
 | Keep failed dictation audio | When recorded-file STT fails after a normal stop, the recording is kept in History as a failed row with Retry instead of being deleted (#1131). Requires Save dictation history. Paste surfaces and voice stats stay completed-only until a retry succeeds. | [F4](02-features.md#f4-dictation-history) |
-| Dictation capture sounds | Default-off Dictation setting (`playDictationCaptureSounds`). A quiet system cue once capture is live and one when that capture ends, including cancel. Takes that never went live stay silent. Toggling it on previews the start cue. | [F1](02-features.md#f1-system-wide-dictation) |
+| Dictation capture sounds | Default-off Dictation setting (`playDictationCaptureSounds`). Independent start/stop presets, custom sounds or silence, with per-cue volume in current source. Cues follow actual capture start/end, including cancel; takes that never went live stay silent. The CLI exposes the master switch only. See [sound behavior](../docs/dictation-sounds.md). | [F1](02-features.md#f1-system-wide-dictation) |
 | Skip-microphone onboarding | The microphone row on the first-run Permissions page stays visible, but Continue is not gated on grant. File-only users can skip it. Dictation and mic-backed meetings still request access on first use. | [ADR-005](adr/005-onboarding-first-run.md) |
 | AI Formatter routing | New installs leave “Use for transcripts” and “Use for dictation” off. Each surface has its own prompt. Inherited transcript-on stays on. | [F8](02-features.md#f8-ai-formatter) |
 | Streaming cursor | Optional Settings → Dictation insert path (default off). Finished text types at the caret; Reduce Motion, unknown IMEs, and newline/tab still paste. | [F1](02-features.md#f1-system-wide-dictation) |

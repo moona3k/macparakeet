@@ -49,18 +49,25 @@ testing.
 
 - **Interactive dictation** -- live mic capture, push-to-talk, the global
   hotkey, and the dictation overlay are GUI surfaces. The CLI does not record
-  from the microphone.
+  from the microphone. Explicit, opt-in [dictation URL controls](#dictation-url-controls)
+  invoke the app; they do not add headless capture or a completion receipt.
 - **Live meeting UI** -- the Notes / Transcript / Ask three-tab live panel,
   the floating meeting pill, live recording controls, and in-flight
   post-stop transcription abort/delete confirmation belong to the GUI. The CLI
   inspects meeting artifacts after the fact. The app also offers the opt-in
   [meeting URL controls](#meeting-url-controls) below.
-- **Onboarding, settings UI, library grids, sounds, overlays** -- none of these
-  have automation analogues; they remain in the .app.
+- **Interactive presentation and system consent** -- onboarding, permission
+  prompts, grids, playback, and overlays remain in the app. Supported shared
+  preferences are scriptable through `config`; this includes the dictation
+  sound master switch, but not every GUI preference or per-cue sound setting.
 
 The principle: if a use case can be automated, scripted, or driven by an agent,
 the CLI should support it through a stable contract. If it requires a user
 sitting at a keyboard, it lives in the .app.
+
+See the [capability and parity map](capabilities.md) for workflow coverage,
+known gaps, and safe alternatives. Command discovery describes syntax; it does
+not certify complete parity or permission to execute a write.
 
 ## What `macparakeet-cli` gives your agent
 
@@ -84,9 +91,10 @@ sitting at a keyboard, it lives in the .app.
   telemetry without driving the GUI.
 - **Prompt library + LLM-backed summarization** -- bring your own provider
   (OpenAI, Anthropic, Gemini, OpenRouter, Moonshot/Kimi, DeepSeek, Qwen, Z.AI,
-  MiniMax, Ollama, LM Studio, Apple Intelligence on macOS 26+,
-  OpenAI-compatible, or a configured CLI subprocess), or skip the LLM entirely
-  and consume raw transcripts.
+  MiniMax, Ollama, LM Studio, OpenAI-compatible, or a configured CLI subprocess),
+  or skip the LLM entirely and consume raw transcripts. Apple Intelligence on
+  macOS 26+ is a separate cleanup-only option; it cannot run summaries, chat,
+  knowledge cards, or Transforms.
 - **Machine-readable output** -- read-only query commands use `--json`,
   format-selecting commands use `--format json`, and LLM/prompt commands use
   `--json` for structured envelopes (see
@@ -507,10 +515,11 @@ macparakeet-cli ask evidence --enable-ask-workspace <recording-uuid> \
 `send`, and `evidence` emit JSON by default. Use `send --stream` for NDJSON
 activity, phase, step, and text records followed by a final conversation
 record; ignore unknown event types. Provider configuration is inline for each
-send; Ask accepts direct model providers and rejects Local CLI. `--allow-remote`
+send; Ask accepts direct model providers and rejects Local CLI and cleanup-only
+Apple Intelligence. `--allow-remote`
 is required for providers that may receive selected transcript content,
 including generic OpenAI-compatible endpoints even when their URL is loopback.
-In-process/Apple Intelligence and Ollama or LM Studio loopback routes are the
+In-process MLX and Ollama or LM Studio loopback routes are the
 consent-free local paths. Ask never silently switches providers. See the
 [Ask contract](../spec/contracts/ask-workspace.md) for source revisions,
 citations, consent, streaming event fields, and lifecycle behavior. CLI 4.8.0
@@ -939,7 +948,7 @@ structured failure envelope instead of the success shape:
 `errorType` is a stable low-cardinality string; `fix` and `meta` are optional.
 Branch on the exit code, then classify the error with
 `Sources/CLI/CHANGELOG.md`. A potentially transient provider error
-(`rate_limit`, `connection`, `streaming`) does not by itself authorize replaying
+(`rate_limit`, `connection`, `timeout`, `streaming`) does not by itself authorize replaying
 a mutating command. Check whether partial output or saved results already
 exist before retrying; fix `auth`, `model`, input, lookup, and validation
 problems rather than retrying them unchanged.
@@ -1069,6 +1078,36 @@ Configure source auto-run separately, for example
 `prompts set PROMPT --source meeting --auto-run`. Label availability still
 limits which transcriptions qualify. Editing prompt text or inference settings
 in the app preserves existing policies unless the label selection is changed.
+
+## Dictation URL controls
+
+Development adds opt-in GUI dictation controls for Stream Deck, Shortcuts,
+Raycast, Keyboard Maestro, and scripts ([contract](../spec/contracts/dictation-url-control-v1.md),
+#1273). Enable **Allow dictation control from links** under Settings → Capture
+→ Dictation. This is separate from meeting control and allows any app or
+website to invoke the URLs while enabled.
+
+```sh
+open -g 'macparakeet://dictation/start'
+open -g 'macparakeet://dictation/stop'
+open -g 'macparakeet://dictation/toggle'
+```
+
+Use background delivery (`open -g`) and keep the intended text field focused.
+The caller needs no Accessibility permission to send a URL; MacParakeet still
+needs its normal permissions for capture and automatic insertion. Complete
+onboarding/permissions first. Launchers, cold launch, or permission dialogs can
+change focus, so restore the target before dictating and stopping if needed.
+
+`start` never replaces an active take. `stop` uses normal transcription and
+insertion; during entitlement or microphone permission checks it cancels the pending start,
+and during service startup it waits for capture before stopping. `toggle`
+starts when idle/ready and stops when starting/recording. All three ignore
+pending stop, processing, undo countdown, and result display/paste. Busy starts
+are not deferred; retry after idle. Prefer start/stop to toggle for retries.
+`open` returns no recording or transcription status. No parameters are accepted.
+Use `macparakeet-dev://` for development bundles. This controls the GUI app,
+not the CLI, and requires a build containing this feature.
 
 ## Meeting URL controls
 

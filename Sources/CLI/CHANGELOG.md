@@ -78,7 +78,7 @@ input, lookup miss, runtime exception, etc.:
 `errorType` is a low-cardinality stable string. Current values: `auth`,
 `config`, `connection`, `conflict`, `context`, `input_empty`, `input_missing`,
 `import_schema`, `invalid_response`, `lookup`, `model`, `provider`,
-`rate_limit`, `runtime`, `streaming`, `truncated`, `validation`. New error
+`rate_limit`, `runtime`, `streaming`, `timeout`, `truncated`, `validation`. New error
 classes get new values in minor releases; existing values are stable within a
 major.
 
@@ -93,6 +93,60 @@ agents that branch on `errorType` should also handle the parse-error case
 by checking exit code first: `2` = misuse, `1` = runtime, `0` = success.
 
 ## [Unreleased]
+
+## [5.2.0] — 2026-11-01 (prepared for the next MacParakeet release)
+
+This version is prepared in source; publication of the app and standalone CLI
+remain separate release steps.
+
+### Added
+
+- `meetings show --json` can report `activity_detection` in
+  `startContext.triggerKind` when the user accepts a meeting recording reminder.
+  Readers with a closed trigger enum must accept this additional value; existing
+  recordings keep their original trigger values.
+
+### Fixed
+
+- `history transcriptions --json`, `history search-transcriptions --json`,
+  and `history favorites --json` now resolve saved text and speaker
+  corrections, matching the app and corrected exports. A search for corrected
+  words returns those words in `cleanTranscript`; deliberately omitted text
+  remains empty. Automatic `rawTranscript` and recognized word text/times
+  remain available. Array shapes, fields, ordering, metadata, and exit codes
+  are unchanged (patch fix).
+
+- `vocab process` now matches punctuation-bearing custom words and plain text
+  snippet triggers such as `C++`, `C#`, and `.NET` at standalone boundaries,
+  while rejecting partial identifiers such as `C++17` and `x.NET`. Matching
+  preserves Unicode word-character boundaries and ignores empty rules. The
+  shared correction also applies to meeting vocabulary. JSON schemas and
+  trailing action commands are unchanged.
+
+- Knowledge-card generation now makes one corrective retry for incomplete or
+  malformed output, waits briefly for busy AI settings, and reserves provider
+  context for the answer. Usage totals include both responses when both report
+  usage; otherwise usage stays unknown. A failed replacement preserves saved cards.
+
+- Processing meetings may appear before playback preparation completes, with
+  unknown duration and an expected playback path. Source audio is already saved;
+  completed meeting schemas and durations are unchanged (#1291).
+
+- Automatic meeting titles retry transient provider failures and accept valid
+  topic years and titles within the character limit. Generic labels with only
+  a year appended are rejected. Adopted calendar names and user-edited titles
+  remain protected (#1309 and release review).
+
+- File transcription creates the audio-track probe's temporary folder when
+  missing and propagates scratch-output creation/read errors instead of treating
+  unreadable output as a successful empty track list.
+
+## [5.1.0] — 2026-10-12 (bundled with MacParakeet 0.8.10)
+
+Omitting `--model` on inline Anthropic and OpenRouter commands now selects
+Claude Sonnet 5.5. Pass `--model` to keep a previous id. JSON fields and exit
+codes are unchanged, so this stays a minor release. The standalone Homebrew CLI
+has its own release channel.
 
 ### Changed
 
@@ -115,6 +169,15 @@ by checking exit code first: `2` = misuse, `1` = runtime, `0` = success.
 
 ### Fixed
 
+- A provider request that hits its idle timeout reports `errorType` `timeout`
+  with "The request timed out before the provider finished responding." It was
+  previously `connection` ("Connection failed: The request timed out.").
+- Non-streaming cloud LLM requests wait 300 seconds for the response body,
+  matching local providers. AI cleanup of a transcript longer than about
+  seven minutes was failing at 30 seconds.
+- AI cleanup of a long transcript is sent in sections of at most 12,000
+  characters and joined. Meetings are no longer skipped at 20,000 characters.
+
 - Saved Keychain credentials no longer open system password dialogs during CLI
   execution. Blocked access returns an error; grant this executable access in
   Keychain Access before retrying. Existing keys and routes are preserved.
@@ -127,6 +190,12 @@ by checking exit code first: `2` = misuse, `1` = runtime, `0` = success.
   with the original status. A concurrent deletion or status change now fails
   with a `lookup` error instead of restoring stale history or recounting a
   deleted take. Failed-dictation recovery and audio-retention rules are unchanged.
+- When speaker detection finds remote speakers in a meeting, system-track words
+  that none of them claimed no longer appear as an extra `Others` speaker. Their
+  `speakers` entry keeps the id `system` with the label `Unattributed`, and
+  `speakerCount` leaves it out. When no remote speaker is detected, the entry
+  stays `Others` and is counted. Rows saved earlier keep their stored values.
+  JSON shapes are unchanged (#1228).
 
 ## [5.0.0] — 2026-09-27 (bundled with MacParakeet 0.8.9)
 

@@ -402,10 +402,17 @@ expose the same choice (off by default); an enabled card may show a quiet
 
 On a meeting, the generation popover states whether the selected prompt will
 send notes. A saved meeting result shows its recorded notes snapshot when one
-exists. Otherwise it says that notes were enabled but none were recorded, that
-notes were off for the result's library prompt, or, for imported or unlinked
-results without a notes receipt, that the notes context was not recorded. The
-last case does not claim a disabled setting or point at a prompt setting.
+exists. The result page stays quiet when the meeting's current notes are
+empty, including when notes were off, when notes were enabled but empty at
+generation time, and for imported or unlinked results with no notes receipt.
+When current notes are non-empty and this result did not use them, the result
+toolbar shows a quiet **Notes not included** control. Its popover explains the
+remedy: generate a new result after enabling **Include meeting notes as
+context** when the result's prompt had notes off (**Regenerate** keeps that
+original setting), or **Regenerate** when notes were enabled but none existed
+yet. Imported or unlinked results without a notes receipt stay quiet even when
+notes exist now, and do not claim a disabled setting or point at a prompt
+setting.
 The primary UI does not mention `{{userNotes}}`: that variable remains an
 advanced custom-template compatibility mechanism. Chat/Ask does not gain this
 checkbox and retains its existing automatic use of committed meeting notes.
@@ -1153,12 +1160,14 @@ Row anatomy:
 
 Settings open in the content area when "Settings" is selected in the sidebar. The current information architecture is a four-tab shell with a persistent header, search field, and status-aware tab badges:
 
-- **Modes** — Audio Input, Dictation, Transcription, and Meeting Recording cards. The Meeting Recording card groups start/stop automation under an "Automatic recording" subsection as two parallel on/off toggles: a calendar-driven "Start recording automatically" adaptive row (requests Calendar access in context, then becomes a plain on/off toggle that reveals an elevated sub-panel — matching the "Also save meetings to a folder" disclosure — holding the `.notify` vs `.autoStart` mode segmented control plus the reminder, event-filter, and per-calendar controls; `.off` is the toggle's unchecked state; `AppFeatures.calendarEnabled = true`) paired with an activity-driven "Stop recording automatically" toggle (`AppFeatures.meetingAutoStopEnabled = true`). Both halves use the same toggle idiom so the lifecycle pair reads as symmetric. Per-event skip (#609 / F48) is not a Settings list; it lives on Upcoming rows and the auto-start toast. Below the floating-controls toggle sits a meeting-end pair: **Open app when meeting ends** (default on; off preserves the user's focus and workspace while the meeting completes, including an in-place refresh of its already-open detail) and **Notify when transcript is ready** (default on; a quiet-completion chime plus a banner only while backgrounded, disabled while auto-open is on without changing its saved value — see F47 in `spec/02-features.md`). The meeting folder disclosure distinguishes complete managed meeting artifacts from the selected-format file saved to the chosen folder, shows the resolved managed-artifact path, and warns when the chosen folder is unavailable or not writable. TXT and Markdown additionally expose independent toggles for one timestamp per reading paragraph, speaker labels, and meeting details; those toggles affect only the folder copy.
+At compact widths, search moves below the tabs while keeping its text and focus. The microphone status explanation wraps below the heading and input controls; the controls move below the heading when needed. These rows must fit with the sidebar visible at the main window's minimum width.
+
+- **Capture** — A shared microphone strip above the Dictation / Transcription / Meetings workflow picker. Only the selected workflow card is shown; search navigates to the matching workflow. The persisted tab raw value remains `modes` for compatibility. The Meeting Recording card groups reminders and start/stop automation under a "Reminders and automation" subsection as independent on/off controls: a default-off Beta "Remind me to record meetings" toggle (`AppFeatures.meetingActivityDetectionEnabled = true`; prompt-only, recording starts only when the user chooses Record in the reminder; ADR-024), followed by a calendar-driven "Start recording automatically" adaptive row (requests Calendar access in context, then becomes a plain on/off toggle that reveals an elevated sub-panel — matching the "Also save meetings to a folder" disclosure — holding the `.notify` vs `.autoStart` mode segmented control plus the reminder, event-filter, and per-calendar controls; `.off` is the toggle's unchecked state; `AppFeatures.calendarEnabled = true`), and an activity-driven "Stop recording automatically" toggle (`AppFeatures.meetingAutoStopEnabled = true`). All three use the same toggle idiom so the controls read as one family. Per-event skip (#609 / F48) is not a Settings list; it lives on Upcoming rows and the auto-start toast. Below the floating-controls toggle sits a meeting-end pair: **Open app when meeting ends** (default on; off preserves the user's focus and workspace while the meeting completes, including an in-place refresh of its already-open detail) and **Notify when transcript is ready** (default on; a quiet-completion chime plus a banner only while backgrounded, disabled while auto-open is on without changing its saved value — see F47 in `spec/02-features.md`). The meeting folder disclosure distinguishes complete managed meeting artifacts from the selected-format file saved to the chosen folder, shows the resolved managed-artifact path, and warns when the chosen folder is unavailable or not writable. TXT and Markdown additionally expose independent toggles for one timestamp per reading paragraph, speaker labels, and meeting details; those toggles affect only the folder copy.
 - **Engine** — One Speech Engine card with the primary engine tiles and an inline optional recordings/files override, followed by per-engine model/language controls and local model status/management.
 - **AI** — Optional provider setup for summaries, transcript chat, prompt actions, and live Ask.
 - **System** — Appearance; a Startup card with Launch at login, Hide menu bar icon, and Menu bar only mode; permissions; storage; updates; privacy/telemetry; onboarding reset; about; and fenced Reset & Cleanup actions.
 
-`SettingsRootViewModel` owns active-tab persistence and search state. `SettingsSearchIndex` provides cross-tab search results and includes calendar entries while `AppFeatures.calendarEnabled` is `true` (currently enabled; they surface once Calendar access is granted), and hides them when the flag is off. The legacy card sketches below are retained only as historical content references; their grouping is not the current v0.6 IA.
+`SettingsRootViewModel` owns active-tab persistence and search state. `SettingsSearchIndex` provides cross-tab search results and includes calendar entries while `AppFeatures.calendarEnabled` is `true` (currently enabled; they surface once Calendar access is granted), and hides them when the flag is off. Voice-profile search follows the current Settings visibility: stored voices or a failed store read keep management discoverable even when enrollment is disabled; Remember speakers requires both enrollment availability and speaker detection. Voice profiles load at the Settings root so search works before the meeting card opens. The legacy card sketches below are retained only as historical content references; their grouping is not the current v0.6 IA.
 
 ### General (v0.1)
 
@@ -1194,45 +1203,30 @@ Settings open in the content area when "Settings" is selected in the sidebar. Th
 └───────────────────────────────────────────────────────────┘
 ```
 
-### Vocabulary (v0.2)
+### Vocabulary
 
-The Vocabulary sidebar item is a dedicated panel for managing the text processing pipeline. It replaces the Processing section that was previously in Settings, promoting vocabulary management to a first-class feature.
+Vocabulary leads with Word corrections and Text snippets, followed by Backup &
+Restore. Both managers and backup actions are available in Raw and Clean modes.
+Managing saved vocabulary never changes the processing mode. The page explains
+that word replacements apply in Clean mode and to meeting transcripts; text
+snippets expand in Clean mode. Recognition boosting is separate: when the
+selected engine supports it and it is enabled, enabled words without a
+replacement boost recognition in any mode. Once the words have loaded, the
+saved-word count line also shows the current recognition status, with its
+detail on hover.
 
-```
-┌───────────────────────────────────────────────────────────┐
-│  PROCESSING MODE                                          │
-│  ─────────────────────────────────────────────────────    │
-│  [● Clean (fillers removed)]  [  Raw (no processing)]    │
-│  Raw outputs STT text as-is. Clean removes filler words, │
-│  applies custom word corrections, and expands snippets.   │
-│                                                           │
-│  HOW IT WORKS                                             │
-│  ─────────────────────────────────────────────────────    │
-│  1. Filler Removal — Always strips uh, umm, uhh.        │
-│     Standalone um is on by default; turn off for PT/DE. │
-│     [Also remove “um” ●]  User toggle, not auto-detect  │
-│  2. Custom Words — Fixes domain terms STT gets wrong      │
-│  3. Text Snippets — Expands trigger phrases to full text  │
-│  4. Whitespace Cleanup — Normalizes spacing/punctuation   │
-│                                                           │
-│  TIPS                                                     │
-│  ─────────────────────────────────────────────────────    │
-│  💡 Parakeet already handles punctuation and caps...      │
-│  💡 Custom words fix domain terms STT gets wrong...       │
-│  💡 Leave replacement empty to enforce casing...          │
-│  💡 Snippet triggers should be natural phrases...         │
-│  💡 Changes take effect on the next dictation.            │
-│                                                           │
-│  CUSTOM WORDS                              [Manage...]    │
-│  Words defined                                  12        │
-│                                                           │
-│  TEXT SNIPPETS                             [Manage...]    │
-│  Snippets defined                                5        │
-│                                                           │
-└───────────────────────────────────────────────────────────┘
-```
+Processing mode, Voice Return, and Clean processing options follow the saved
+vocabulary controls. The Clean processing guide describes the existing ordered
+steps without duplicating the management buttons. Raw/Clean processing semantics
+are unchanged.
 
-Note: How It Works, Tips, Custom Words, and Text Snippets sections are only visible when processing mode is set to "Clean".
+Export remains available without relying on cached word/snippet counts. The
+export service reads the actual records and reports a failure if they cannot be
+read; an empty export is valid. Backup actions wait for service initialization
+and any active import/export. An export stays active through the save panel and
+the file write, and ends as exported, cancelled, or failed; the view model
+ignores a second backup operation until then. Import policies and replace-all
+protections are unchanged.
 
 ### Transforms (ADR-022)
 
@@ -1266,11 +1260,21 @@ The Transforms sidebar item is visible when `AppFeatures.transformsEnabled` is t
 
 ### Custom Words Management
 
-Vocabulary > Fix words > Manage words opens a 640 × 560 sheet with a title,
+Vocabulary > Word corrections > Manage words opens a 640 × 560 sheet with a title,
 recognition-support detail, and Done button. Search matches both words and
 replacements. The grouped list shows the word, replacement or exact-spelling
 hint, an enable switch, and an individual delete action. The Add Rule form
-follows the list.
+follows the list. Each opening clears the previous search. Matching, counts,
+and selection use the same query with surrounding whitespace trimmed. The search
+field's clear control remains available when there are no matches.
+
+A load failure appears beside the list with Retry, never as “No custom words
+yet.” The last successfully loaded rows remain visible, with mutations disabled
+until a successful retry. If the list is retained and the search matches
+nothing, it shows “No matches”, including after a failed reload. An
+unconfigured manager shows a loading state; only a successful empty read can
+show the empty-dictionary prompt, and a failed initial load with no rows stays
+banner-only. Read errors are separate from Add Rule validation errors.
 
 **Bulk deletion:** one quiet Select… action appears beside the rule count.
 It enters selection mode without adding persistent checkboxes to the normal

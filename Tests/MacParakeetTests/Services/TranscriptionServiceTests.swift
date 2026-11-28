@@ -544,6 +544,21 @@ private struct FailingEntitlements: EntitlementsChecking {
     }
 }
 
+private struct MeetingPreflightPlaybackConverter: AudioFileConverting {
+    func convert(fileURL: URL) async throws -> URL { fileURL }
+
+    func mixToM4A(
+        inputURLs: [URL],
+        outputURL: URL,
+        sourceAlignment: MeetingSourceAlignment?
+    ) async throws {
+        // Both fixture tracks have the same timeline; copying one provides
+        // decodable playback without requiring an external FFmpeg process.
+        let sourceURL = try XCTUnwrap(inputURLs.first)
+        try FileManager.default.copyItem(at: sourceURL, to: outputURL)
+    }
+}
+
 private enum SegmentReplacementTestError: Error {
     case replacementFailed
 }
@@ -1265,19 +1280,16 @@ final class TranscriptionServiceTests: XCTestCase {
         XCTAssertNil(result.cleanTranscript)
     }
 
-    func testTranscribeSkipsAIFormatterWhenCleanTranscriptExceedsInputCap() async throws {
-        // The formatter must reproduce the full text, so past the cap it
-        // can stall finalization until timeout before falling back. Clean mode
-        // should still keep deterministic cleanup as the fallback (#493).
+    func testTranscribeFormatsAICleanupWhenTranscriptExceedsOneSection() async throws {
         let seed = "hello world "
         let longTranscript = String(
             repeating: seed,
-            count: (AIFormatter.maxTranscriptionInputChars / seed.count) + 1
+            count: (LLMService.formatterMaxSectionCharacters / seed.count) + 1
         )
-        XCTAssertGreaterThan(longTranscript.count, AIFormatter.maxTranscriptionInputChars)
+        XCTAssertGreaterThan(longTranscript.count, LLMService.formatterMaxSectionCharacters)
         await mockSTT.configure(result: STTResult(text: longTranscript))
         let mockLLMService = MockLLMService()
-        mockLLMService.formatTranscriptResult = "should never be requested"
+        mockLLMService.formatTranscriptResult = "Cleaned long transcript."
 
         let service = TranscriptionService(
             audioProcessor: mockAudio,
@@ -1293,13 +1305,16 @@ final class TranscriptionServiceTests: XCTestCase {
         let result = try await service.transcribe(fileURL: URL(fileURLWithPath: "/tmp/test.mp3"))
 
         XCTAssertEqual(result.rawTranscript, longTranscript)
-        let cleanTranscript = try XCTUnwrap(result.cleanTranscript)
-        XCTAssertFalse(cleanTranscript.isEmpty)
-        XCTAssertNotEqual(cleanTranscript, longTranscript)
-        XCTAssertEqual(mockLLMService.formatTranscriptCallCount, 0)
+        XCTAssertEqual(result.cleanTranscript, "Cleaned long transcript.")
+        XCTAssertEqual(mockLLMService.formatTranscriptCallCount, 1)
+        XCTAssertGreaterThan(
+            mockLLMService.lastFormattedTranscript?.count ?? 0,
+            LLMService.formatterMaxSectionCharacters
+        )
 
         let runs = try llmRunRepo.fetchForTranscription(id: result.id)
-        XCTAssertTrue(runs.isEmpty)
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first?.status, .succeeded)
     }
 
     func testTranscribeFallsBackWhenAIFormatterFailsAndPostsWarning() async throws {
@@ -2012,6 +2027,111 @@ final class TranscriptionServiceTests: XCTestCase {
         )
     }
 
+    func testPreparedCaptureEntitlementFailureDefersCleanedMicRendererUntilRetry() async throws {
+        let folderURL = URL(fileURLWithPath: AppPaths.tempDir)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folderURL) }
+        let microphoneURL = folderURL.appendingPathComponent("microphone-raw.m4a")
+        let systemURL = folderURL.appendingPathComponent("system-raw.m4a")
+        try await MeetingCleanedMicRenderer.encodeMonoFloat(
+            [Float](repeating: 0.05, count: 16_000),
+            sampleRate: 16_000,
+            to: microphoneURL,
+            fileManager: .default
+        )
+        try FileManager.default.copyItem(at: microphoneURL, to: systemURL)
+        let track = MeetingSourceAlignment.Track(
+            firstHostTime: nil, lastHostTime: nil, startOffsetMs: 0,
+            writtenFrameCount: 16_000, sampleRate: 16_000
+        )
+        let sessionID = UUID()
+        let renderStarts = OSAllocatedUnfairLock(initialState: 0)
+        let capture = MeetingRecordingCapture(
+            lock: MeetingRecordingLockFile(
+                sessionId: sessionID, startedAt: Date(), displayName: "Preflight Retry",
+                state: .awaitingTranscription
+            ),
+            metadata: MeetingRecordingMetadata(
+                sourceAlignment: .init(meetingOriginHostTime: nil, microphone: track, system: track)
+            ),
+            folderURL: folderURL,
+            microphoneAudioURL: microphoneURL,
+            systemAudioURL: systemURL,
+            cleanedMicrophonePreparation: MeetingRecordingCapture.makeCleanedMicrophonePreparation(
+                folderURL: folderURL, microphoneURL: microphoneURL, systemURL: systemURL,
+                sessionID: sessionID, conditionerFactory: { PassthroughMicConditioner() },
+                scheduler: { outputURL, _, _, _, _, _, _, _ in
+                    renderStarts.withLock { $0 += 1 }
+                    let task = Task<MeetingCleanedMicrophoneRenderCompletion, Never> {
+                        do {
+                            try FileManager.default.copyItem(at: microphoneURL, to: outputURL)
+                            return .rendered(outputURL)
+                        } catch {
+                            return .fallback(.rawRenderFailed)
+                        }
+                    }
+                    return .scheduled(outputURL: outputURL, task: task)
+                }
+            )
+        )
+        let stub = capture.makeProcessingTranscription()
+        try transcriptionRepo.save(stub)
+        XCTAssertNil(try transcriptionRepo.fetch(id: stub.id)?.durationMs)
+
+        // Exercise the production capture handoff: a synthetic deferred handle
+        // would miss a renderer accidentally started during playback preparation.
+        let recording = try await capture.preparePlayback(using: MeetingPreflightPlaybackConverter())
+        XCTAssertTrue(MeetingRecordingOutput.isViablePlaybackFile(at: recording.mixedAudioURL))
+        XCTAssertGreaterThan(recording.durationSeconds, 0)
+        XCTAssertNotNil(recording.sourceAlignment.microphone)
+        XCTAssertNotNil(recording.sourceAlignment.system)
+        let cleanedURL = try XCTUnwrap(recording.cleanedMicrophoneAudioURL)
+        let blockedService = TranscriptionService(
+            audioProcessor: mockAudio,
+            sttTranscriber: mockSTT,
+            transcriptionRepo: transcriptionRepo,
+            entitlements: FailingEntitlements(error: EntitlementsError.trialExpired),
+            meetingArtifactStore: nil,
+            meetingAutomationHookRunner: nil
+        )
+
+        do {
+            _ = try await blockedService.finalizeMeetingTranscription(recording: recording, updating: stub.id)
+            XCTFail("Expected entitlement preflight to reject finalization")
+        } catch EntitlementsError.trialExpired {}
+
+        XCTAssertEqual(renderStarts.withLock { $0 }, 0, "Preflight failure must leave no cleaned-mic writer running")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cleanedURL.path))
+        let conversionCount = await mockAudio.convertCallCount
+        let sttCount = await mockSTT.transcribeCallCount
+        XCTAssertEqual(conversionCount, 0)
+        XCTAssertEqual(sttCount, 0)
+        let pending = try XCTUnwrap(transcriptionRepo.fetch(id: stub.id))
+        XCTAssertNil(pending.durationMs)
+        XCTAssertNil(pending.rawTranscript)
+
+        let retryRecording = try await capture.preparePlayback(using: MeetingPreflightPlaybackConverter())
+        XCTAssertEqual(renderStarts.withLock { $0 }, 0, "Retry preparation must also defer its writer")
+        await mockSTT.configureSequence(results: meetingSourceSTTResults())
+        let retryService = makeTranscriptionService(cleanedMicTimeoutSeconds: 5)
+        let completed = try await retryService.finalizeMeetingTranscription(
+            recording: retryRecording, updating: stub.id
+        )
+
+        XCTAssertEqual(completed.id, stub.id)
+        XCTAssertEqual(completed.status, .completed)
+        XCTAssertEqual(completed.durationMs, retryRecording.playableDurationMs)
+        XCTAssertEqual(try transcriptionRepo.count(), 1)
+        let conversionURLs = await mockAudio.convertURLs
+        XCTAssertEqual(conversionURLs, [cleanedURL, systemURL])
+        let repeatedDecision = try await retryRecording.resolvedMicrophoneTranscriptionSource(
+            policy: .init(floorSeconds: 5, durationMultiplier: 0, capSeconds: 5)
+        )
+        XCTAssertEqual(repeatedDecision.reason, .cleanedUsed)
+        XCTAssertEqual(renderStarts.withLock { $0 }, 1, "Successful consumption must start exactly one renderer")
+    }
+
     func testTranscribeMeetingFallsBackToRawMicWhenCleanedMicDeadlineExpires() async throws {
         let recording = try makeDualSourceMeetingRecording(
             displayName: "Cleaned Mic Timeout",
@@ -2487,7 +2607,8 @@ final class TranscriptionServiceTests: XCTestCase {
             words: timestampedWords(from: transcript)
         ))
         let llm = MockLLMService()
-        llm.summarizeResult = "  \"Product Roadmap Review\"  "
+        let generatedTitle = "Plan for the next phase of the 2027 rollout"
+        llm.summarizeResult = generatedTitle
         let service = TranscriptionService(
             audioProcessor: mockAudio,
             sttTranscriber: mockSTT,
@@ -2502,10 +2623,10 @@ final class TranscriptionServiceTests: XCTestCase {
 
         let result = try await service.transcribeMeeting(recording: recording)
 
-        XCTAssertEqual(result.fileName, "Product Roadmap Review")
-        XCTAssertEqual(result.derivedTitle, "Product Roadmap Review")
-        XCTAssertEqual(try transcriptionRepo.fetch(id: result.id)?.fileName, "Product Roadmap Review")
-        XCTAssertEqual(try transcriptionRepo.fetch(id: result.id)?.derivedTitle, "Product Roadmap Review")
+        XCTAssertEqual(result.fileName, generatedTitle)
+        XCTAssertEqual(result.derivedTitle, generatedTitle)
+        XCTAssertEqual(try transcriptionRepo.fetch(id: result.id)?.fileName, generatedTitle)
+        XCTAssertEqual(try transcriptionRepo.fetch(id: result.id)?.derivedTitle, generatedTitle)
         XCTAssertEqual(llm.summarizeCallCount, 1)
         XCTAssertEqual(llm.lastSummaryTranscript, transcript)
         XCTAssertTrue(llm.lastSummarySystemPrompt?.contains("Generate a concise title") ?? false)
@@ -2587,6 +2708,40 @@ final class TranscriptionServiceTests: XCTestCase {
 
         XCTAssertEqual(result.fileName, "Customer Expansion Review")
         XCTAssertEqual(llm.summarizeCallCount, 0)
+    }
+
+    func testTranscribeMeetingProtectsCalendarTitlesThatResembleFallbacks() async throws {
+        let transcript = "We reviewed the product roadmap launch plan, customer onboarding risks, and next milestones for the mobile beta release."
+        await mockSTT.configure(result: STTResult(text: transcript, words: timestampedWords(from: transcript)))
+
+        for (calendarTitle, usesCalendarTitle) in [
+            ("Meeting May Hiring Plan", true), ("Meeting at 10:00", true), ("Meeting 6/17/2026", true),
+            ("Unrelated Planning", false), ("  \n  ", false),
+            ("Meeting Jun 17, 2026 at 09:59", false),
+        ] {
+            let llm = MockLLMService()
+            llm.summarizeResult = "Product Roadmap Review"
+            let service = TranscriptionService(
+                audioProcessor: mockAudio, sttTranscriber: mockSTT, transcriptionRepo: transcriptionRepo,
+                llmService: llm, shouldAutoGenerateMeetingTitles: { true },
+                meetingArtifactStore: nil, meetingAutomationHookRunner: nil
+            )
+            var snapshot = makeCalendarSnapshot(attendeeCount: 1)
+            snapshot.title = calendarTitle
+            snapshot.confidence = usesCalendarTitle ? .confirmed : .probable
+            let name = usesCalendarTitle ? calendarTitle : "Meeting Jun 17, 2026 at 09:59"
+            let recording = try makeOneSourceMeetingRecording(displayName: name, calendarEventSnapshot: snapshot)
+            defer { try? FileManager.default.removeItem(at: recording.folderURL) }
+
+            let result = try await service.transcribeMeeting(recording: recording)
+
+            let expectedTitle = usesCalendarTitle ? calendarTitle : llm.summarizeResult
+            XCTAssertEqual(result.fileName, expectedTitle, calendarTitle)
+            let saved = try XCTUnwrap(transcriptionRepo.fetch(id: result.id))
+            XCTAssertEqual(saved.fileName, expectedTitle, calendarTitle)
+            XCTAssertEqual(saved.calendarEventSnapshot?.title, calendarTitle)
+            XCTAssertEqual(llm.summarizeCallCount, usesCalendarTitle ? 0 : 1, calendarTitle)
+        }
     }
 
     func testTranscribeMeetingUsesCapturedSpeechEngineSelection() async throws {
@@ -3315,7 +3470,7 @@ final class TranscriptionServiceTests: XCTestCase {
         ])
     }
 
-    func testTranscribeMeetingKeepsFallbackSystemSpeakerWhenDiarizationDoesNotCoverEveryWord() async throws {
+    func testTranscribeMeetingLabelsUncoveredSystemWordsUnattributed() async throws {
         let recordingFolder = URL(fileURLWithPath: AppPaths.tempDir)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: recordingFolder, withIntermediateDirectories: true)
@@ -3374,9 +3529,11 @@ final class TranscriptionServiceTests: XCTestCase {
 
         XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), ["system:S1", "system"])
         XCTAssertEqual(result.speakers, [
-            SpeakerInfo(id: "system", label: "Others"),
+            SpeakerInfo(id: "system", label: "Unattributed"),
             SpeakerInfo(id: "system:S1", label: "Others 1"),
         ])
+        // The unattributed bucket is not a detected speaker (#1228).
+        XCTAssertEqual(result.speakerCount, 1)
     }
 
     func testTranscribeMeetingPreservesSingleSourceModelText() async throws {
@@ -4518,7 +4675,8 @@ final class TranscriptionServiceTests: XCTestCase {
         startedAt: Date? = nil,
         audioRetentionStartedAt: Date? = nil,
         titleOverride: String? = nil,
-        userNotes: String? = nil
+        userNotes: String? = nil,
+        calendarEventSnapshot: MeetingCalendarSnapshot? = nil
     ) throws -> MeetingRecordingOutput {
         let recordingFolder = URL(fileURLWithPath: AppPaths.tempDir)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -4552,6 +4710,7 @@ final class TranscriptionServiceTests: XCTestCase {
             captureReport: captureReport,
             startContext: startContext,
             userNotes: userNotes,
+            calendarEventSnapshot: calendarEventSnapshot,
             meetingTypeId: meetingTypeId,
             startedAt: startedAt,
             audioRetentionStartedAt: audioRetentionStartedAt,

@@ -51,6 +51,7 @@ public protocol MeetingRecordingServiceProtocol: Sendable {
         calendarEventSnapshot: MeetingCalendarSnapshot?
     ) async throws
     func stopRecording() async throws -> MeetingRecordingOutput
+    func stopForFinalization() async throws -> MeetingFinalizationInput
     /// Session-scoped so a late terminal event cannot read a replacement meeting's facts.
     func captureDiagnostics(for sessionID: UUID) async -> MeetingCaptureDiagnostics?
     func cancelRecording() async
@@ -74,8 +75,10 @@ public protocol MeetingRecordingServiceProtocol: Sendable {
     /// (completion-path deletion is owned by `MeetingRecordingSettlement`) —
     /// so notes-saves cannot race with state-transition writes.
     func updateNotes(_ notes: String) async
+    func updateNotes(_ notes: String, for sessionID: UUID) async
     /// Persist the active recording's primary type to its crash-recovery lock.
     func updateMeetingType(_ meetingTypeId: UUID?) async
+    func updateMeetingType(_ meetingTypeId: UUID?, for sessionID: UUID) async
     var isRecording: Bool { get async }
     var activeSessionID: UUID? { get async }
     /// Speech engine pinned to the active recording session. Consumers should
@@ -102,6 +105,20 @@ public protocol MeetingRecordingServiceProtocol: Sendable {
 }
 
 public extension MeetingRecordingServiceProtocol {
+    func stopForFinalization() async throws -> MeetingFinalizationInput {
+        .prepared(try await stopRecording())
+    }
+
+    func updateNotes(_ notes: String, for sessionID: UUID) async {
+        guard await activeSessionID == sessionID else { return }
+        await updateNotes(notes)
+    }
+
+    func updateMeetingType(_ meetingTypeId: UUID?, for sessionID: UUID) async {
+        guard await activeSessionID == sessionID else { return }
+        await updateMeetingType(meetingTypeId)
+    }
+
     func captureDiagnostics(for sessionID: UUID) async -> MeetingCaptureDiagnostics? { nil }
 
     func updateMeetingType(_ meetingTypeId: UUID?) async {}
@@ -312,6 +329,17 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
     private var sourceStartupStates: [AudioSource: MeetingAudioCaptureSourceStartupState] = [:]
     private var writer: MeetingAudioStorageWriter?
     private var processingTask: Task<Void, Never>?
+    /// Live-preview samples waiting behind the durable writer. The capture
+    /// loop must not await preview ingest: that await is what let native PCM
+    /// pile up in the unbounded capture stream (#1199).
+    private let previewIngressMaxRetainedBytes: Int
+    private var previewIngress: MeetingPreviewIngressQueue
+    /// Test seam. Production leaves this nil so preview ingest has no extra
+    /// suspension point. Tests hold it to prove capture keeps writing while
+    /// one preview batch is in flight.
+    private let previewIngestDelay: (@Sendable () async -> Void)?
+    private var previewDrainActive = false
+    private var previewDrainTask: Task<Void, Never>?
     private var captureOrchestrator = CaptureOrchestrator()
     private var micConditioner: any MicConditioning = PassthroughMicConditioner()
     /// Reused across meetings so the Silero VAD model (CoreML) is loaded at most
@@ -429,6 +457,8 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         sourceAudioFrameCount: @escaping @Sendable (URL) throws -> AVAudioFramePosition = {
             try AVAudioFile(forReading: $0).length
         },
+        previewIngressMaxRetainedBytes: Int = MeetingPreviewIngressQueue.defaultMaxRetainedBytes,
+        previewIngestDelay: (@Sendable () async -> Void)? = nil,
         writerFinalizationReportTransform:
             @escaping @Sendable (
                 MeetingAudioStorageWriter.FinalizationReport
@@ -449,6 +479,11 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         self.audioHostTimeNow = audioHostTimeNow
         self.cleanedMicrophoneReadinessScheduler = cleanedMicrophoneReadinessScheduler
         self.sourceAudioFrameCount = sourceAudioFrameCount
+        self.previewIngressMaxRetainedBytes = previewIngressMaxRetainedBytes
+        self.previewIngress = MeetingPreviewIngressQueue(
+            maxRetainedBytes: previewIngressMaxRetainedBytes
+        )
+        self.previewIngestDelay = previewIngestDelay
         self.writerFinalizationReportTransform = writerFinalizationReportTransform
         self.liveChunkTranscriber = LiveChunkTranscriber(sttTranscriber: sttTranscriber)
         self.speechEngineSessionManager = sttTranscriber as? any SpeechEngineSessionManaging
@@ -823,6 +858,7 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         let folderURL = session.folderURL
         await audioCaptureService.stop()
         await drainProcessingTaskAfterCaptureStop()
+        await finishPreviewIngress()
         await liveChunkTranscriber.finishSession()
         let writer = self.writer
         self.writer = nil
@@ -871,6 +907,16 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
     }
 
     public func stopRecording() async throws -> MeetingRecordingOutput {
+        let capture = try await stopCapture()
+        return try await capture.preparePlayback(using: audioConverter, fileManager: .init(fileManager))
+    }
+
+    public func stopForFinalization() async throws -> MeetingFinalizationInput {
+        .capture(try await stopCapture())
+    }
+
+    /// Return after source settlement; derived playback belongs to the queue.
+    public func stopCapture() async throws -> MeetingRecordingCapture {
         guard let session = currentSession else {
             throw MeetingAudioError.notRunning
         }
@@ -931,6 +977,7 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         appendStopStage("capture_stop", startedAt: captureStopStartedAt)
         let drainStartedAt = Date()
         await drainProcessingTaskAfterCaptureStop()
+        await finishPreviewIngress()
         appendStopStage("processing_drain", startedAt: drainStartedAt)
         let writerFinalizeStartedAt = Date()
         let finalizedWriter = writer
@@ -1049,7 +1096,7 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
             silentSources: silentSources,
             captureFailed: captureFailed
         )
-        var recordingMetadata = MeetingRecordingMetadata(
+        let recordingMetadata = MeetingRecordingMetadata(
             sourceAlignment: sourceAlignment,
             captureReport: preliminaryCaptureReport,
             speechEngine: session.speechPlan.final,
@@ -1082,83 +1129,9 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
             throw MeetingAudioError.storageFailed(error.localizedDescription)
         }
 
-        let playbackCandidates = inputURLs.compactMap { url -> MeetingPlaybackArtifactBuilder.Candidate? in
-            let source = source(for: url)
-            guard let track = sourceAlignment.track(for: source) else { return nil }
-            return MeetingPlaybackArtifactBuilder.Candidate(source: source, url: url, track: track)
-        }
-        let mixStartedAt = Date()
-        let playbackArtifact: MeetingPlaybackArtifactBuilder.Result
-        do {
-            playbackArtifact = try await MeetingPlaybackArtifactBuilder(
-                audioConverter: audioConverter,
-                fileManager: MeetingPlaybackArtifactBuilder.SendableFileManager(fileManager)
-            ).build(
-                candidates: playbackCandidates,
-                outputURL: session.mixedAudioURL,
-                sourceAlignment: sourceAlignment
-            )
-            let outcome = playbackArtifact.method == .mixed ? "success" : playbackArtifact.method.rawValue
-            appendStopStage("mix", startedAt: mixStartedAt, outcome: outcome)
-            if playbackArtifact.method == .bestSourceFallback {
-                logger.warning(
-                    "meeting_mix_fallback_created session=\(session.id.uuidString, privacy: .public) source=\(String(describing: playbackArtifact.source), privacy: .public)"
-                )
-            }
-        } catch {
-            await liveChunkTranscriber.finishSession()
-            await releaseSpeechEngineLease()
-            cleanupState()
-            serviceStopOutcome = "failure_playback"
-            appendStopStage(
-                "mix",
-                startedAt: mixStartedAt,
-                outcome: "failure",
-                detail: "error_type=\(AudioCaptureDiagnostics.errorType(error))"
-            )
-            throw MeetingAudioError.mixFailed(error.localizedDescription)
-        }
-
-        let captureReport = MeetingCaptureReport(
-            sourceMode: captureSourceMode,
-            sourceAlignment: sourceAlignment,
-            elapsedDurationMs: preliminaryCaptureReport.elapsedDurationMs,
-            interruptedSources: interruptedSources,
-            silentSources: silentSources,
-            captureFailed: captureFailed,
-            playbackFallbackSource: playbackArtifact.method == .bestSourceFallback
-                ? playbackArtifact.source
-                : nil
-        )
-        if captureReport != preliminaryCaptureReport {
-            let finalMetadataStartedAt = Date()
-            recordingMetadata = recordingMetadata.withCaptureReport(captureReport)
-            do {
-                try MeetingRecordingMetadataStore.save(
-                    recordingMetadata,
-                    folderURL: session.folderURL
-                )
-                appendStopStage("metadata_finalize", startedAt: finalMetadataStartedAt)
-            } catch {
-                logger.error(
-                    "meeting_metadata_save_failed session=\(session.id.uuidString, privacy: .public) phase=final error_type=\(AudioCaptureDiagnostics.errorType(error), privacy: .public) error_detail=\(error.localizedDescription, privacy: .private)"
-                )
-                await liveChunkTranscriber.finishSession()
-                await releaseSpeechEngineLease()
-                cleanupState()
-                serviceStopOutcome = "failure_metadata_finalize"
-                appendStopStage(
-                    "metadata_finalize",
-                    startedAt: finalMetadataStartedAt,
-                    outcome: "failure",
-                    detail: "error_type=\(AudioCaptureDiagnostics.errorType(error))"
-                )
-                throw MeetingAudioError.storageFailed(error.localizedDescription)
-            }
-        }
+        let captureReport = preliminaryCaptureReport
 
         let finalNotes = currentNotes
-        let finalMeetingTypeId = currentMeetingTypeId
         let notesFileManager = MeetingNotesFile.SendableFileManager(fileManager)
         let notesStartedAt = Date()
         do {
@@ -1214,36 +1187,19 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         }
         currentLockFile = awaitingLock
 
-        let durationSeconds = playbackArtifact.durationSeconds
-        // The render guard models audio work, so use captured media duration
-        // rather than user-facing wall-clock meeting duration.
-        let renderDurationSeconds = sourceAlignment.cleanedMicrophoneRenderDurationSeconds
-        let cleanedMicScheduleStartedAt = Date()
-        let cleanedMicrophoneReadiness = scheduleCleanedMicrophoneRender(
-            session: session,
-            availableSources: availableSources,
-            sourceAlignment: sourceAlignment,
-            renderDuration: renderDurationSeconds
+        let cleanedMicrophonePreparation = MeetingRecordingCapture.makeCleanedMicrophonePreparation(
+            folderURL: session.folderURL, microphoneURL: session.microphoneAudioURL,
+            systemURL: session.systemAudioURL, sessionID: session.id,
+            conditionerFactory: cleanedMicConditionerFactory, scheduler: cleanedMicrophoneReadinessScheduler,
+            fileManager: .init(fileManager)
         )
-        appendStopStage("cleaned_mic_schedule", startedAt: cleanedMicScheduleStartedAt)
-        let output = MeetingRecordingOutput(
-            sessionID: session.id,
-            displayName: session.displayName,
+        let output = MeetingRecordingCapture(
+            lock: awaitingLock,
+            metadata: recordingMetadata,
             folderURL: session.folderURL,
-            mixedAudioURL: session.mixedAudioURL,
             microphoneAudioURL: session.microphoneAudioURL,
             systemAudioURL: session.systemAudioURL,
-            cleanedMicrophoneAudioURL: cleanedMicrophoneReadiness.outputURL,
-            cleanedMicrophoneReadiness: cleanedMicrophoneReadiness,
-            durationSeconds: durationSeconds,
-            sourceAlignment: sourceAlignment,
-            captureReport: captureReport,
-            speechEngine: session.speechPlan.final,
-            previewSpeechEngine: session.speechPlan.preview,
-            startContext: session.startContext,
-            userNotes: finalNotes,
-            calendarEventSnapshot: session.calendarEventSnapshot,
-            meetingTypeId: finalMeetingTypeId
+            cleanedMicrophonePreparation: cleanedMicrophonePreparation
         )
 
         let cleanupStartedAt = Date()
@@ -1252,7 +1208,7 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         appendStopStage("cleanup", startedAt: cleanupStartedAt)
         logger.info("Meeting recording finalized: \(session.id.uuidString, privacy: .public)")
         AudioCaptureDiagnostics.append(
-            "meeting_recording_stopped session=\(session.id.uuidString) duration_s=\(String(format: "%.3f", durationSeconds))"
+            "meeting_recording_stopped session=\(session.id.uuidString) duration_s=\(String(format: "%.3f", captureElapsedDurationSeconds))"
         )
         AudioCaptureDiagnostics.append(
             captureHealthSummaryLine(
@@ -1276,8 +1232,18 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         return output
     }
 
+    public func updateNotes(_ notes: String, for sessionID: UUID) async {
+        guard currentSession?.id == sessionID else { return }
+        await updateNotes(notes)
+    }
+
+    public func updateMeetingType(_ meetingTypeId: UUID?, for sessionID: UUID) async {
+        guard currentSession?.id == sessionID else { return }
+        await updateMeetingType(meetingTypeId)
+    }
+
     public func updateNotes(_ notes: String) async {
-        guard let session = currentSession else { return }
+        guard let session = currentSession, settlementSessionID == nil else { return }
 
         // Normalize empty / whitespace-only input back to `nil` so the
         // persisted lock-file `notes` field is absent rather than empty,
@@ -1320,7 +1286,7 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
     }
 
     public func updateMeetingType(_ meetingTypeId: UUID?) async {
-        guard let session = currentSession else { return }
+        guard let session = currentSession, settlementSessionID == nil else { return }
         currentMeetingTypeId = meetingTypeId
         let base =
             currentLockFile
@@ -1430,6 +1396,7 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
 
         await audioCaptureService.stop()
         await drainProcessingTaskAfterCaptureStop()
+        await discardPreviewIngress()
         await liveChunkTranscriber.cancelPendingTasks(waitForCancellation: true)
         await liveChunkTranscriber.finishSession()
         let finalizedWriter = writer
@@ -1559,13 +1526,15 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
                 )
                 if handling == .recordAndProcess {
                     latestLevels.microphone = microphoneLevel
-                    updateMicrophoneRms(with: latestLevels.microphone)
                     if let samples = AudioChunker.extractAndResample(from: recordingBuffer) {
-                        await ingestResampledSamples(
-                            samples,
+                        scheduleLivePreview(
+                            samples: samples,
                             source: .microphone,
-                            hostTime: time.isHostTimeValid ? time.hostTime : nil
+                            hostTime: time.isHostTimeValid ? time.hostTime : nil,
+                            bufferRms: microphoneLevel
                         )
+                    } else {
+                        updateMicrophoneRms(with: microphoneLevel)
                     }
                 }
             } catch {
@@ -1588,13 +1557,15 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
                     writer?.metrics(for: .system).peakSampleMagnitude ?? 0
                 if handling == .recordAndProcess {
                     latestLevels.system = buffer.rmsLevel
-                    updateSystemRms(with: latestLevels.system)
                     if let samples = AudioChunker.extractAndResample(from: buffer) {
-                        await ingestResampledSamples(
-                            samples,
+                        scheduleLivePreview(
+                            samples: samples,
                             source: .system,
-                            hostTime: time.isHostTimeValid ? time.hostTime : nil
+                            hostTime: time.isHostTimeValid ? time.hostTime : nil,
+                            bufferRms: buffer.rmsLevel
                         )
+                    } else {
+                        updateSystemRms(with: buffer.rmsLevel)
                     }
                 }
             } catch {
@@ -1782,6 +1753,134 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         guard let service = await MeetingVADService.makeIfModelCached() else { return nil }
         sharedVADService = service
         return service
+    }
+
+    /// Hands preview samples to a single drain task. File writing has already
+    /// finished for this buffer, so a slow preview cannot retain the native
+    /// capture queue. One drain task preserves the chunker's single-caller
+    /// invariant across its VAD awaits.
+    private func scheduleLivePreview(
+        samples: [Float],
+        source: AudioSource,
+        hostTime: UInt64?,
+        bufferRms: Float
+    ) {
+        let droppedBefore = previewIngress.droppedBatchCount
+        let admitted = previewIngress.enqueue(
+            MeetingPreviewIngressQueue.Batch(
+                source: source,
+                samples: samples,
+                hostTime: hostTime,
+                bufferRms: bufferRms
+            )
+        )
+        guard admitted else {
+            if previewIngress.droppedBatchCount != droppedBefore {
+                notePreviewIngressDrop(source: source)
+            }
+            return
+        }
+        startPreviewDrainIfNeeded()
+    }
+
+    /// A refused preview copy is already in the source file. Tell the panel
+    /// once per drop streak so a stalled live transcript does not look current.
+    private func notePreviewIngressDrop(source: AudioSource) {
+        if previewIngress.droppedBatchCount == 1 || previewIngress.droppedBatchCount.isMultiple(of: 50) {
+            AudioCaptureDiagnostics.append(
+                "meeting_preview_ingress_dropped session=\(currentSession?.id.uuidString ?? "nil") source=\(source.rawValue) dropped_batches=\(previewIngress.droppedBatchCount) dropped_bytes=\(previewIngress.droppedBytes) retained_bytes=\(previewIngress.retainedBytes)"
+            )
+        }
+        guard currentSession?.supportsLiveChunkTranscription == true else { return }
+        guard !isTranscriptionLagging else { return }
+        isTranscriptionLagging = true
+        yieldTranscriptUpdate(transcriptAssembler.currentUpdate)
+        // The yield publishes the notice and clears the flag. Keep it set so
+        // the next real word still says preview is behind, then clears.
+        isTranscriptionLagging = true
+    }
+
+    private func startPreviewDrainIfNeeded() {
+        guard !previewDrainActive else { return }
+        previewDrainActive = true
+        // Detached so Stop's capture-drain timeout cannot cancel preview work
+        // that already has a durable copy. `finishPreviewIngress` waits for it.
+        previewDrainTask = Task.detached { [weak self] in
+            await self?.drainPreviewIngress()
+        }
+    }
+
+    private func drainPreviewIngress() async {
+        while let batch = previewIngress.dequeue() {
+            if let previewIngestDelay {
+                await previewIngestDelay()
+            }
+            switch batch.source {
+            case .microphone:
+                updateMicrophoneRms(with: batch.bufferRms)
+            case .system:
+                updateSystemRms(with: batch.bufferRms)
+            }
+            await ingestResampledSamples(
+                batch.samples,
+                source: batch.source,
+                hostTime: batch.hostTime
+            )
+        }
+        previewDrainActive = false
+        previewDrainTask = nil
+        if !previewIngress.isEmpty {
+            startPreviewDrainIfNeeded()
+        }
+    }
+
+    /// Cancel throws the recording away. Pending preview would be transcribed
+    /// and then deleted, so drop it. The batch already in flight has left the
+    /// queue; wait for that one so it cannot touch the next session.
+    private func discardPreviewIngress() async {
+        let droppedBefore = previewIngress.droppedBatchCount
+        previewIngress.discardPending()
+        if previewIngress.droppedBatchCount != droppedBefore {
+            AudioCaptureDiagnostics.append(
+                "meeting_preview_ingress_cancel_discarded session=\(currentSession?.id.uuidString ?? "nil") dropped_batches=\(previewIngress.droppedBatchCount) dropped_bytes=\(previewIngress.droppedBytes)"
+            )
+        }
+        while let previewDrainTask {
+            await previewDrainTask.value
+        }
+    }
+
+    /// Observation seam for tests that hold one preview batch in flight and
+    /// need to see the next batch waiting behind it.
+    func previewIngressRetainedBytes() async -> Int {
+        previewIngress.retainedBytes
+    }
+
+    /// After the capture stream has been fully written, finish the preview
+    /// tail when it is small. A large backlog is preview-only debt; dropping
+    /// it keeps Stop from replaying that debt through VAD. The byte cap is
+    /// the bound: Stop waits out at most that tail plus the one in-flight
+    /// batch, and it waits so the drain is idle before the next session.
+    private func finishPreviewIngress() async {
+        if previewIngress.retainedBytes > MeetingPreviewIngressQueue.stopDrainByteLimit {
+            let droppedBefore = previewIngress.droppedBatchCount
+            previewIngress.discardPending()
+            if previewIngress.droppedBatchCount != droppedBefore {
+                AudioCaptureDiagnostics.append(
+                    "meeting_preview_ingress_stop_discarded session=\(currentSession?.id.uuidString ?? "nil") dropped_batches=\(previewIngress.droppedBatchCount) dropped_bytes=\(previewIngress.droppedBytes)"
+                )
+            }
+        }
+        while previewDrainTask != nil || !previewIngress.isEmpty {
+            if previewDrainTask == nil {
+                startPreviewDrainIfNeeded()
+            }
+            if let previewDrainTask {
+                await previewDrainTask.value
+            } else {
+                break
+            }
+        }
     }
 
     private func ingestResampledSamples(
@@ -2071,7 +2170,8 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
             let attributes: [FileAttributeKey: Any]
             do {
                 attributes = try fileManager.attributesOfItem(atPath: url.path)
-            } catch let error as NSError where error.domain == NSCocoaErrorDomain
+            } catch let error as NSError
+                where error.domain == NSCocoaErrorDomain
                 && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)
             {
                 return try provenEmpty()
@@ -2101,41 +2201,6 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
             assertionFailure("Unexpected URL passed to source(for:): \(url.path)")
         }
         return .system
-    }
-
-    /// Schedule `microphone-cleaned.m4a` derivation from the raw mic + system
-    /// sources. The returned readiness handle is the final-STT gate; stop must
-    /// not wait for model-backed render work.
-    private func scheduleCleanedMicrophoneRender(
-        session: Session,
-        availableSources: Set<AudioSource>,
-        sourceAlignment: MeetingSourceAlignment,
-        renderDuration: TimeInterval
-    ) -> MeetingCleanedMicrophoneReadiness {
-        let outputURL = session.folderURL.appendingPathComponent(
-            MeetingCleanedMicRenderer.cleanedMicrophoneFileName)
-        guard
-            MeetingCleanedMicrophoneReadinessPolicy.production.shouldAttemptRender(
-                for: renderDuration
-            )
-        else {
-            return MeetingCleanedMicrophoneRenderScheduler.skipPredictedRenderTimeout(
-                outputURL: outputURL,
-                sessionID: session.id,
-                fileManager: fileManager,
-                eventName: "meeting_cleaned_mic"
-            )
-        }
-        return cleanedMicrophoneReadinessScheduler(
-            outputURL,
-            availableSources.contains(.microphone) ? session.microphoneAudioURL : nil,
-            availableSources.contains(.system) ? session.systemAudioURL : nil,
-            sourceAlignment,
-            session.id,
-            cleanedMicConditionerFactory,
-            fileManager,
-            "meeting_cleaned_mic"
-        )
     }
 
     private func buildSourceAlignment(
@@ -2488,6 +2553,11 @@ public actor MeetingRecordingService: MeetingRecordingServiceProtocol {
         syncLagWarningActive = false
         lastLoggedSyncLagBucketMs = nil
         transcriptAssembler.reset()
+        previewIngress = MeetingPreviewIngressQueue(
+            maxRetainedBytes: previewIngressMaxRetainedBytes
+        )
+        previewDrainActive = false
+        previewDrainTask = nil
         isTranscriptionLagging = false
         captureFailed = false
         transcriptContinuation?.finish()

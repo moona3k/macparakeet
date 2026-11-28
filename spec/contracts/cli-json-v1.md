@@ -2,6 +2,21 @@
 
 > Status: ACTIVE - public automation contract for `macparakeet-cli`.
 
+## Published CLI 5.1.0 limitation (2026-10-31)
+
+The intended corrected-transcript consumer rule in ADR-031 is not fully
+implemented in the published CLI 5.1.0 binary by `history transcriptions`, `history search-transcriptions`, or
+`history favorites`: their JSON serializes stored rows without the effective
+correction projection. Use history to discover IDs, then `export <id> --format
+json --stdout` or `meetings show <id> --json` for corrected content. See the
+[parity map](../../integrations/capabilities.md#1-published-cli-history-json-can-return-superseded-text-and-speakers)
+for scope. This annotation records a defect; it does not redefine the intended
+contract. The source fix merged in
+[PR #1304](https://github.com/moona3k/macparakeet/pull/1304) as `264c11c33`
+and is the behavior the history bullet below describes; the CLI changelog lists
+it in prepared version 5.2.0. The published 5.1.0 binary keeps this limitation until a
+CLI release containing the fix is installed.
+
 ## Purpose
 
 `macparakeet-cli` is the stable automation surface for local scripts, coding
@@ -65,6 +80,18 @@ still apply.
   (boolean) and `skipScope` (`"occurrence"`, `"event"`, or `null`). Recurrence
   is not exposed. Membership, `--filter`, and declined-fetch behavior stay as
   before this feature.
+- `history transcriptions --json`, `history search-transcriptions --json`,
+  and `history favorites --json` return arrays of saved transcription objects
+  with active corrections resolved through the shared effective projection.
+  `cleanTranscript`, `speakers`, `speakerCount`, word `speakerId` values,
+  `diarizationSegments`, and `transcriptSegments` reflect the same corrections
+  as the app and JSON export. An intentionally omitted transcript has empty
+  `cleanTranscript` and no effective segments; consumers must not treat that
+  empty string as missing and restore raw text. `rawTranscript` and recognized
+  word strings/timestamps remain automatic evidence, not a second edited
+  transcript. Fields, array shape, metadata, ordering, filters, and limits are
+  unchanged. These reads never persist the materialized projection back over
+  the automatic transcription row.
 - `transcript --json` returns one object with transcription metadata and an
   ordered `segments` array. Segment objects contain `seq`, nullable timing and
   speaker fields, `text`, and `segmenterVersion`. Its Local-file `title` follows
@@ -368,6 +395,8 @@ still apply.
 - `meetings show --json` meeting objects can include optional `startContext`
   for meeting rows. When present it contains `triggerKind`, `sourceMode`, and
   optional `frontmostApplication` (`bundleIdentifier`, `localizedName`).
+  `triggerKind` may be `manual`, `hotkey`, `calendar_auto_start`, or
+  `activity_detection` (the user accepted a detected-call recording prompt).
 - Meeting list/show/export/transcript JSON can include additive optional
   `meetingType` and `meetingLabels`. A meeting type object has `id`, `name`,
   optional `colorToken`, optional `iconName`, `sortOrder`, and `isArchived`;
@@ -409,8 +438,9 @@ still apply.
   additive artifact path fields for meeting rows when the session folder can be
   resolved: `artifactMarkdownPath` points to `meeting.md`, and optional
   `rawMicrophoneAudioPath`, `cleanedMicrophoneAudioPath`,
-  `rawSystemAudioPath`, and `playbackAudioPath` point to retained meeting
-  audio artifacts.
+  and `rawSystemAudioPath` point to retained meeting audio artifacts.
+  `playbackAudioPath` is the canonical expected playback path and may precede
+  preparation; its presence does not prove the file is available.
 - `meetings artifact --json` and `--envelope` return additive
   `MeetingArtifactSnapshot` fields `markdownPath`, optional
   `rawMicrophoneAudioPath`, optional `cleanedMicrophoneAudioPath`, optional
@@ -566,3 +596,14 @@ conversations expose optional `messages[].activities`, preserving compatibility
 with older messages. Limits, count semantics, and fields are defined in
 [the Ask workspace contract](ask-workspace.md). Consumers should ignore unknown
 event types and optional fields.
+
+### Meetings awaiting playback preparation
+
+A processing meeting may have durable source audio before its canonical
+playback file exists (#1291). Its `filePath` and `playbackAudioPath` remain the
+intended canonical path for identity/recovery; optional `durationMs` is absent
+while unknown. Consumers must not infer file availability from either path.
+This also applies to `playbackAudioPath` in artifact snapshots and exports;
+source artifact paths continue to report retained files under their existing rules. Completed meetings
+retain measured playback durations and the existing schema. There are no new
+CLI capture start/stop commands.

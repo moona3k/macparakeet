@@ -3,6 +3,14 @@ import XCTest
 @testable import MacParakeetViewModels
 
 final class SettingsSearchIndexTests: XCTestCase {
+    func testAutomationQueriesFindDictationURLControl() {
+        for query in ["url", "Stream Deck", "StreamDeck", "Raycast", "Keyboard Maestro", "Shortcuts"] {
+            let entry = SettingsSearchIndex.matches(query).first { $0.id == "dictation.url.control" }
+            XCTAssertEqual(entry?.cardAnchor, "dictation", query)
+            XCTAssertEqual(entry?.tab, .capture, query)
+        }
+    }
+
     func testEmptyQueryReturnsNoResults() {
         XCTAssertTrue(SettingsSearchIndex.matches("").isEmpty)
     }
@@ -88,7 +96,10 @@ final class SettingsSearchIndexTests: XCTestCase {
     }
 
     func testCaptureSoundQueriesFindDictationToggle() {
-        for query in ["start sound", "stop sound", "tink"] {
+        for query in [
+            "start sound", "stop sound", "tink", "handy", "marimba", "bloom", "gong",
+            "custom sound", "import sound",
+        ] {
             let results = SettingsSearchIndex.matches(query)
             XCTAssertTrue(
                 results.contains(where: { $0.id == "dictation.capture.sounds" }),
@@ -137,7 +148,7 @@ final class SettingsSearchIndexTests: XCTestCase {
 
         for query in [
             "recordings", "files engine", "accuracy", "slower",
-            "separate engine", "final transcript", "same as live", "advanced"
+            "separate engine", "final transcript", "same as live", "advanced",
         ] {
             let results = SettingsSearchIndex.matches(query)
             XCTAssertTrue(
@@ -173,7 +184,7 @@ final class SettingsSearchIndexTests: XCTestCase {
             for query in [
                 "meeting hotkey", "meeting shortcut", "change hotkey",
                 "remove shortcut", "disable hotkey", "CMD+Shift+M",
-                "Command Shift M", "⌘⇧M"
+                "Command Shift M", "⌘⇧M",
             ] {
                 let ids = Set(SettingsSearchIndex.matches(query).map(\.id))
                 XCTAssertTrue(ids.contains("meeting.hotkey"), "Query \(query) should find the meeting hotkey")
@@ -207,7 +218,8 @@ final class SettingsSearchIndexTests: XCTestCase {
                 XCTAssertTrue(ids.contains("meeting.calendar"), "Query \(query) should find the calendar row")
             } else {
                 XCTAssertFalse(ids.contains("meeting"), "Query \(query) should not reveal the hidden meeting card")
-                XCTAssertFalse(ids.contains("meeting.calendar"), "Query \(query) should not reveal the hidden calendar row")
+                XCTAssertFalse(
+                    ids.contains("meeting.calendar"), "Query \(query) should not reveal the hidden calendar row")
             }
         }
     }
@@ -215,7 +227,7 @@ final class SettingsSearchIndexTests: XCTestCase {
     func testMeetingPillQueriesFindFloatingControlsSetting() {
         let queries = [
             "floating", "pill", "meeting controls", "floating controls",
-            "meeting pill", "hide meeting", "recording ui"
+            "meeting pill", "hide meeting", "recording ui",
         ]
 
         for query in queries {
@@ -223,7 +235,9 @@ final class SettingsSearchIndexTests: XCTestCase {
             if AppFeatures.meetingRecordingEnabled {
                 XCTAssertTrue(ids.contains("meeting.floatingControls"), "Query \(query) should find floating controls")
             } else {
-                XCTAssertFalse(ids.contains("meeting.floatingControls"), "Query \(query) should not reveal hidden meeting settings")
+                XCTAssertFalse(
+                    ids.contains("meeting.floatingControls"), "Query \(query) should not reveal hidden meeting settings"
+                )
             }
         }
     }
@@ -235,7 +249,8 @@ final class SettingsSearchIndexTests: XCTestCase {
             if AppFeatures.meetingRecordingEnabled {
                 XCTAssertTrue(ids.contains("meeting.openAppAfterEnd"), "Query \(query) should find open-app toggle")
             } else {
-                XCTAssertFalse(ids.contains("meeting.openAppAfterEnd"), "Query \(query) should not reveal hidden meeting settings")
+                XCTAssertFalse(
+                    ids.contains("meeting.openAppAfterEnd"), "Query \(query) should not reveal hidden meeting settings")
             }
         }
 
@@ -245,7 +260,8 @@ final class SettingsSearchIndexTests: XCTestCase {
             if AppFeatures.meetingRecordingEnabled {
                 XCTAssertTrue(ids.contains("meeting.notifyOnEnd"), "Query \(query) should find notify toggle")
             } else {
-                XCTAssertFalse(ids.contains("meeting.notifyOnEnd"), "Query \(query) should not reveal hidden meeting settings")
+                XCTAssertFalse(
+                    ids.contains("meeting.notifyOnEnd"), "Query \(query) should not reveal hidden meeting settings")
             }
         }
     }
@@ -308,9 +324,12 @@ final class SettingsSearchIndexTests: XCTestCase {
         for query in queries {
             let ids = Set(SettingsSearchIndex.matches(query).map(\.id))
             if AppFeatures.meetingRecordingEnabled {
-                XCTAssertTrue(ids.contains("meeting.speakerDetection"), "Query \(query) should find meeting speaker detection")
+                XCTAssertTrue(
+                    ids.contains("meeting.speakerDetection"), "Query \(query) should find meeting speaker detection")
             } else {
-                XCTAssertFalse(ids.contains("meeting.speakerDetection"), "Query \(query) should not reveal hidden meeting settings")
+                XCTAssertFalse(
+                    ids.contains("meeting.speakerDetection"), "Query \(query) should not reveal hidden meeting settings"
+                )
             }
         }
     }
@@ -370,7 +389,10 @@ final class SettingsSearchIndexTests: XCTestCase {
         let entry = try XCTUnwrap(SettingsSearchIndex.entries.first { $0.id == "ai.meetingLanguage" })
         XCTAssertEqual(entry.cardAnchor, "ai.meetingLanguage")
 
-        for query in ["ai result language", "meeting ai language", "follow transcript", "summary language", "output language", "korean"] {
+        for query in [
+            "ai result language", "meeting ai language", "follow transcript", "summary language", "output language",
+            "korean",
+        ] {
             let ids = Set(SettingsSearchIndex.matches(query).map(\.id))
             XCTAssertTrue(ids.contains("ai.meetingLanguage"), "Query \(query) should find Language of AI Results")
         }
@@ -400,7 +422,8 @@ final class SettingsSearchIndexTests: XCTestCase {
             if AppFeatures.aiFormatterProfilesEnabled {
                 XCTAssertTrue(ids.contains("ai.formatter"), "Query \(query) should find AI Formatter")
             } else {
-                XCTAssertFalse(ids.contains("ai.formatter"), "Query \(query) should not reveal hidden AI Formatter profiles")
+                XCTAssertFalse(
+                    ids.contains("ai.formatter"), "Query \(query) should not reveal hidden AI Formatter profiles")
             }
         }
     }
@@ -438,8 +461,9 @@ final class SettingsSearchIndexTests: XCTestCase {
             "meeting.startMuted",
             "meeting.urlControl",
             "meeting.autoStop",
+            "meeting.activityDetection",
             "meeting.calendar",
-            "system.permissions.screen"
+            "system.permissions.screen",
         ]
         let calendarGatedIds: Set<String> = ["meeting.calendar"]
         let autoStopGatedIds: Set<String> = ["meeting.autoStop"]
@@ -449,15 +473,18 @@ final class SettingsSearchIndexTests: XCTestCase {
         if AppFeatures.meetingRecordingEnabled {
             // Calendar entry drops out independently when calendarEnabled
             // is off, and auto-stop drops out independently while staged.
-            let expected = AppFeatures.calendarEnabled
+            let expected =
+                AppFeatures.calendarEnabled
                 ? meetingGatedIds
                 : meetingGatedIds.subtracting(calendarGatedIds)
-            let expectedWithAutoStop = AppFeatures.meetingAutoStopEnabled
+            let expectedWithAutoStop =
+                AppFeatures.meetingAutoStopEnabled
                 ? expected
                 : expected.subtracting(autoStopGatedIds)
             XCTAssertEqual(
                 intersection,
-                expectedWithAutoStop,
+                AppFeatures.meetingActivityDetectionEnabled
+                    ? expectedWithAutoStop : expectedWithAutoStop.subtracting(["meeting.activityDetection"]),
                 "Meeting-gated entries should match the active flag combination"
             )
         } else {
@@ -489,4 +516,161 @@ final class SettingsSearchIndexTests: XCTestCase {
         let resultsInIndexOrder = results.map(\.id).map { id in indexOrder.firstIndex(of: id)! }
         XCTAssertEqual(resultsInIndexOrder, resultsInIndexOrder.sorted())
     }
+
+    func testPauseMediaQueriesFindDictationToggle() {
+        for query in ["pause", "media", "music"] {
+            let ids = SettingsSearchIndex.matches(query).map(\.id)
+            XCTAssertTrue(
+                ids.contains("dictation.pause.media"),
+                "Query \(query) should find the Pause media while dictating setting"
+            )
+        }
+        XCTAssertEqual(
+            SettingsSearchIndex.matches("pause").first?.id,
+            "dictation.pause.media",
+            "The pause toggle should lead the results for 'pause'"
+        )
+    }
+
+    func testPauseMediaEntryPointsAtDictationCard() throws {
+        let entry = try XCTUnwrap(
+            SettingsSearchIndex.entries.first { $0.id == "dictation.pause.media" }
+        )
+        XCTAssertEqual(entry.title, "Pause media while dictating")
+        XCTAssertEqual(entry.tab, .capture)
+        XCTAssertEqual(entry.cardAnchor, "dictation")
+    }
+
+    func testVoiceProfileRowsFollowFeatureFlag() {
+        let ids = Set(SettingsSearchIndex.entries.map(\.id))
+        for id in ["meeting.rememberSpeakers", "meeting.voiceProfiles"] {
+            XCTAssertEqual(
+                ids.contains(id),
+                AppFeatures.isVoiceProfilesAvailable(),
+                "\(id) should be indexed only when voice profiles are available"
+            )
+        }
+        XCTAssertTrue(
+            ids.contains("system.reset.voiceProfiles"),
+            "The Reset voice-profiles row is never flag-gated in the view"
+        )
+    }
+
+    func testStoredVoicesRemainDiscoverableWithEnrollmentDisabled() throws {
+        for speakerDetectionEnabled in [false, true] {
+            let entries = SettingsSearchIndex.visibleEntries(
+                hasEnrolledVoices: true,
+                speakerDetectionEnabled: speakerDetectionEnabled,
+                voiceProfilesAvailable: false
+            )
+            let management = entries.first { $0.id == "meeting.voiceProfiles" }
+            if AppFeatures.meetingRecordingEnabled {
+                let entry = try XCTUnwrap(management)
+                XCTAssertTrue(entry.matches("manage voices"))
+                XCTAssertEqual(entry.cardAnchor, "meeting")
+                XCTAssertEqual(entry.tab, .capture)
+            } else {
+                XCTAssertNil(management)
+            }
+            XCTAssertFalse(entries.contains { $0.id == "meeting.rememberSpeakers" })
+            XCTAssertTrue(entries.contains { $0.id == "system.reset.voiceProfiles" })
+        }
+        let results = SettingsSearchIndex.matches("manage voices", hasEnrolledVoices: true)
+        XCTAssertEqual(
+            results.contains { $0.id == "meeting.voiceProfiles" },
+            AppFeatures.meetingRecordingEnabled
+        )
+    }
+
+    func testVoiceProfileSearchTracksStoredVoicesAndSpeakerDetection() {
+        for available in [false, true] {
+            for stored in [false, true] {
+                for detection in [false, true] {
+                    let ids = Set(
+                        SettingsSearchIndex.visibleEntries(
+                            hasEnrolledVoices: stored,
+                            speakerDetectionEnabled: detection,
+                            voiceProfilesAvailable: available
+                        ).map(\.id))
+                    XCTAssertEqual(
+                        ids.contains("meeting.voiceProfiles"),
+                        AppFeatures.meetingRecordingEnabled && (available || stored)
+                    )
+                    XCTAssertEqual(
+                        ids.contains("meeting.rememberSpeakers"),
+                        AppFeatures.meetingRecordingEnabled && available && detection
+                    )
+                    XCTAssertEqual(
+                        ids.contains("meeting.activityDetection"),
+                        AppFeatures.meetingRecordingEnabled && AppFeatures.meetingActivityDetectionEnabled
+                    )
+                }
+            }
+        }
+    }
+
+    func testMeetingReminderQueriesKeepTheirDestinationWithStoredVoices() {
+        for stored in [false, true] {
+            for query in ["remind", "meeting detection", "detect calls"] {
+                let entry = SettingsSearchIndex.matches(query, hasEnrolledVoices: stored)
+                    .first { $0.id == "meeting.activityDetection" }
+                if AppFeatures.meetingRecordingEnabled && AppFeatures.meetingActivityDetectionEnabled {
+                    XCTAssertEqual(entry?.cardAnchor, "meeting", query)
+                    XCTAssertEqual(entry?.tab, .capture, query)
+                } else {
+                    XCTAssertNil(entry, query)
+                }
+            }
+        }
+    }
+
+    /// Three entries were retitled to the text their rows show today. The
+    /// earlier wording stays searchable as a keyword.
+    func testRetitledRowsKeepTheirEarlierWordingSearchable() throws {
+        let retitled = [
+            (
+                id: "dictation.idle.pill", title: "Show dictation pill at all times",
+                earlier: "Show idle pill at all times"
+            ),
+            (id: "meeting.autoStop", title: "Stop recording automatically", earlier: "auto-stop meetings"),
+            (
+                id: "system.permissions.screen", title: "Screen & System Audio",
+                earlier: "Screen & System Audio Recording"
+            ),
+        ]
+        for row in retitled {
+            let entry = try XCTUnwrap(SettingsSearchIndex.allEntries.first { $0.id == row.id })
+            XCTAssertEqual(entry.title, row.title)
+            XCTAssertTrue(entry.matches(row.earlier), "\(row.earlier) should still find \(row.id)")
+        }
+    }
+
+    func testAdditionalShortcutRowsAreSearchable() {
+        let ids = SettingsSearchIndex.matches("additional shortcuts").map(\.id)
+        XCTAssertEqual(
+            ids,
+            [
+                "dictation.additional.shortcuts",
+                "dictation.additional.push.to.talk",
+                "dictation.additional.hands.free",
+            ]
+        )
+        XCTAssertTrue(
+            SettingsSearchIndex.matches("external keyboard").contains { $0.id == "dictation.additional.shortcuts" }
+        )
+    }
+
+    /// Rows that share a title must stay apart in the result list, which
+    /// shows only the title and the subtitle.
+    func testEntriesSharingATitleHaveDistinctSubtitles() {
+        var seen: [String: String] = [:]
+        for entry in SettingsSearchIndex.allEntries {
+            let key = "\(entry.title)\n\(entry.subtitle)"
+            if let other = seen[key] {
+                XCTFail("\(entry.id) and \(other) would render as the same search result")
+            }
+            seen[key] = entry.id
+        }
+    }
+
 }

@@ -317,6 +317,11 @@ public final class SettingsViewModel {
             Telemetry.send(.settingChanged(setting: .meetingAudioSourceMode, value: meetingAudioSourceMode.rawValue))
         }
     }
+    public var dictationURLControlEnabled: Bool {
+        didSet {
+            defaults.set(dictationURLControlEnabled, forKey: UserDefaultsAppRuntimePreferences.dictationURLControlEnabledKey)
+        }
+    }
     public var meetingURLControlEnabled: Bool {
         didSet {
             defaults.set(meetingURLControlEnabled, forKey: UserDefaultsAppRuntimePreferences.meetingURLControlEnabledKey)
@@ -379,6 +384,17 @@ public final class SettingsViewModel {
             )
             NotificationCenter.default.post(name: .macParakeetMeetingAutoStopDidChange, object: nil)
             Telemetry.send(.settingChanged(setting: .meetingAutoStop, value: Self.settingValue(meetingAutoStopEnabled)))
+        }
+    }
+    /// Auto-start values from older experimental builds are treated as prompt-only.
+    public var meetingActivityDetectionMode: MeetingActivityDetectionMode {
+        didSet {
+            defaults.set(meetingActivityDetectionMode.rawValue, forKey: MeetingActivityDetectionPreferences.modeKey)
+            NotificationCenter.default.post(name: .macParakeetMeetingActivitySettingsDidChange, object: nil)
+            Telemetry.send(.settingChanged(
+                setting: .meetingActivityDetectionMode,
+                value: meetingActivityDetectionMode.rawValue
+            ))
         }
     }
     public var pauseMediaDuringDictation: Bool {
@@ -608,8 +624,6 @@ public final class SettingsViewModel {
             Telemetry.send(.settingChanged(setting: .removeUmFiller, value: Self.settingValue(removeUmFiller)))
         }
     }
-    public var customWordCount: Int = 0
-    public var snippetCount: Int = 0
     public var customVocabularyRecognitionStatus: CustomVocabularyBoostingSupportPresentation {
         guard let capabilities = SpeechEngineCapabilityRegistry.capabilities(
             for: engine.speechEnginePreference,
@@ -972,8 +986,6 @@ public final class SettingsViewModel {
     private var dictationRepo: DictationRepositoryProtocol?
     private var transcriptionRepo: TranscriptionRepositoryProtocol?
     private var transformHistoryRepo: TransformHistoryRepositoryProtocol?
-    private var customWordRepo: CustomWordRepositoryProtocol?
-    private var snippetRepo: TextSnippetRepositoryProtocol?
     private var entitlementsService: EntitlementsService?
     private var launchAtLoginService: LaunchAtLoginControlling?
     private var meetingRecoveryService: MeetingRecordingRecoveryServicing?
@@ -1120,17 +1132,24 @@ public final class SettingsViewModel {
             defaults.string(forKey: UserDefaultsAppRuntimePreferences.selectedMicrophoneDeviceUIDKey)
         )
         meetingAudioSourceMode = MeetingAudioSourceMode.current(defaults: defaults)
+        dictationURLControlEnabled = UserDefaultsAppRuntimePreferences.dictationURLControlEnabled(defaults: defaults)
         meetingURLControlEnabled = UserDefaultsAppRuntimePreferences.meetingURLControlEnabled(defaults: defaults)
         startMeetingsMuted = UserDefaultsAppRuntimePreferences.startMeetingsMuted(defaults: defaults)
         showMeetingRecordingPill = UserDefaultsAppRuntimePreferences.showMeetingRecordingPill(defaults: defaults)
         openAppAfterMeetingEnd = UserDefaultsAppRuntimePreferences.openAppAfterMeetingEnd(defaults: defaults)
         notifyOnMeetingEnd = UserDefaultsAppRuntimePreferences.notifyOnMeetingEnd(defaults: defaults)
-        meetingAutoStopEnabled = defaults.object(
-            forKey: UserDefaultsAppRuntimePreferences.meetingAutoStopEnabledKey
-        ) as? Bool ?? false
-        pauseMediaDuringDictation = defaults.object(
-            forKey: UserDefaultsAppRuntimePreferences.pauseMediaDuringDictationKey
-        ) as? Bool ?? false
+        meetingAutoStopEnabled =
+            defaults.object(
+                forKey: UserDefaultsAppRuntimePreferences.meetingAutoStopEnabledKey
+            ) as? Bool ?? false
+        meetingActivityDetectionMode =
+            MeetingActivityDetectionMode(
+                rawValue: defaults.string(forKey: MeetingActivityDetectionPreferences.modeKey) ?? "off"
+            ).map { $0 == .off ? .off : .prompt } ?? .off
+        pauseMediaDuringDictation =
+            defaults.object(
+                forKey: UserDefaultsAppRuntimePreferences.pauseMediaDuringDictationKey
+            ) as? Bool ?? false
         playDictationCaptureSounds = UserDefaultsAppRuntimePreferences.playDictationCaptureSounds(defaults: defaults)
         escapeCancelsDictation = UserDefaultsAppRuntimePreferences.escapeCancelsDictation(defaults: defaults)
         preserveDiscardedDictations = UserDefaultsAppRuntimePreferences.preserveDiscardedDictations(defaults: defaults)
@@ -1507,8 +1526,6 @@ public final class SettingsViewModel {
         entitlementsService: EntitlementsService,
         launchAtLoginService: LaunchAtLoginControlling? = nil,
         checkoutURL: URL?,
-        customWordRepo: CustomWordRepositoryProtocol? = nil,
-        snippetRepo: TextSnippetRepositoryProtocol? = nil,
         sttClient: STTClientProtocol? = nil,
         speechEngineSwitcher: SpeechEngineSwitching? = nil,
         speechEngineSwitchAvailabilityProvider: SpeechEngineSwitchAvailabilityProviding? = nil,
@@ -1522,8 +1539,6 @@ public final class SettingsViewModel {
         self.entitlementsService = entitlementsService
         self.launchAtLoginService = launchAtLoginService
         self.checkoutURL = checkoutURL
-        self.customWordRepo = customWordRepo
-        self.snippetRepo = snippetRepo
         engine.configure(
             sttClient: sttClient,
             speechEngineSwitcher: speechEngineSwitcher,
@@ -1724,7 +1739,12 @@ public final class SettingsViewModel {
     public func requestScreenRecordingAccess() {
         guard let permissionService else { return }
         Telemetry.send(.permissionPrompted(permission: .screenRecording))
-        _ = permissionService.requestScreenRecordingPermission()
+        // The request prompts only while access is undetermined; after a
+        // denial it returns false silently. Access is granted in System
+        // Settings either way, so take the user there.
+        if !permissionService.requestScreenRecordingPermission() {
+            permissionService.openScreenRecordingSettings()
+        }
         refreshPermissions()
     }
 
@@ -1884,10 +1904,6 @@ public final class SettingsViewModel {
         guard let repo = dictationRepo else { return }
         do { dictationCount = try repo.stats().visibleCount }
         catch { logger.error("Failed to load dictation stats: \(error.localizedDescription)") }
-        do { customWordCount = try customWordRepo?.fetchAll().count ?? 0 }
-        catch { logger.error("Failed to load custom word count: \(error.localizedDescription)") }
-        do { snippetCount = try snippetRepo?.fetchAll().count ?? 0 }
-        catch { logger.error("Failed to load snippet count: \(error.localizedDescription)") }
 
         refreshStorageStats()
     }

@@ -53,6 +53,19 @@ records the September 2026 tightening of privacy and outcome semantics.
 - A successful CLI early exit has `outcome=success`, `exit_code=0` and no
   `error_type`, even when ArgumentParser implements it by throwing.
 
+Dictation URL controls add the finite `url_control` value to the existing
+`dictation_started.trigger` and `dictation_operation.trigger` fields. They do
+not report incoming URLs, caller identity, or parameters. Consent for URL
+control and optional telemetry remain independent.
+
+The 0.8.11 client also adds the finite meeting trigger `activity_detection`
+and setting name `meeting_activity_detection_mode` (the Beta prompt mode emits
+`value=prompt`). Website public-dimension normalization must retain these and
+`url_control` at ingestion and public projection before the client is released.
+Event-name allowlist checks alone do not establish this compatibility: an older
+dimension normalizer accepts the events but stores these values as `unknown`.
+The website regression in [`tests/telemetry-boundary.test.mjs`](https://github.com/moona3k/macparakeet-website/blob/f14f38ac7043a0bbeef01f2f6b905238b3cf5057/tests/telemetry-boundary.test.mjs) exercises real SQLite ingestion and public projection for all three values; it is companion-repository enforcement, not part of the app event-name check.
+
 ## Client delivery policy
 
 GUI telemetry defaults off in debug builds, builds marked `dev-*` or `swiftpm-*`,
@@ -333,3 +346,31 @@ Deploy the website validator before releasing a client that emits new
 `build_number`). Unknown event names still 400 the whole batch; unknown keys
 on this event are dropped silently. A paired source change or passing app
 tests does not prove the deployed endpoint accepts the fields.
+
+### Source-only meeting stop
+
+`meetingRecordingCompleted` at queue admission uses the captured source-timeline
+duration when playback has not yet been prepared. Ready-output callers retain
+probed playback duration. Failed playback preparation has no ready recording
+output; unknown output-derived facts are omitted. The local
+`meeting_playback_prepared` and `prepare_playback` queue stage diagnostics record
+derivation timing separately from stop/capture settlement. No audio, notes,
+transcript text, or new network payload fields are added.
+
+### Knowledge-card LLM stage
+
+For llm_operation with feature=knowledge_card, one invocation emits exactly
+one terminal event, including setup failure or cancellation. Success means a
+complete, structurally valid, non-empty-synopsis provider response; later card
+citation resolution and the conditional database save can still reject it.
+It is not a saved-card counter.
+
+Card recovery makes at most two LLM client requests. retry_count counts only
+additional client requests (0 or 1), not bounded local configuration reads
+or work internal to a provider. Token counts sum the responses only when every response
+reports that count; a missing count keeps the cumulative count unknown.
+Returned card-generation usage follows the same rule. No prompt, transcript,
+model output, or raw provider error is added to telemetry.
+
+Tests: KnowledgeCardRecoveryTests, CardGenerationServiceTests,
+LLMConfigStoreTests, and the knowledge-card wire fixtures in LLMHTTPAdapterTests.

@@ -166,7 +166,7 @@ Source of truth:
 - Enabled `CustomWord` rows with `replacement == nil` or blank replacement
   become recognition-time vocabulary anchors. Independently of boosting,
   deterministic custom-word processing uses these entries to restore stored
-  casing when a whole-word match exists.
+  casing when a standalone match exists.
 - Enabled rows with nonblank `replacement` remain deterministic
   post-transcription corrections/backstops.
 - Disabled rows and terms shorter than `minTermLength` (`3`) are ignored by
@@ -651,7 +651,7 @@ Audio file
          WordTimestamp entries with speakerId
 ```
 
-Each word's time range is compared against diarization speaker segments. The speaker with the most overlap is assigned to that word, so a word under overlapping Nemotron activity still gets one label. Words in silence gaps get `speakerId = nil`, as do words in overlap zones that Community-1 trims.
+Each word's time range is compared against diarization speaker segments. The speaker with the most overlap is assigned to that word, so a word under overlapping Nemotron activity still gets one label. Words in silence gaps get `speakerId = nil`, as do words in overlap zones that Community-1 trims. In a meeting, system-track words that stay unassigned after the gap fill keep `speakerId = "system"` and appear as `Unattributed` beside the diarized clusters (#1228).
 
 **Diarization is non-fatal.** If diarization fails (`noSpeechDetected`, model error, etc.), the ASR result is still persisted. Speaker fields remain nil and the transcript displays without speaker attribution.
 

@@ -23,6 +23,7 @@ final class AppEnvironmentConfigurer {
         let hotkeyCoordinator: AppHotkeyCoordinator
         let meetingAutoStartCoordinator: MeetingAutoStartCoordinator?
         let meetingAutoStopCoordinator: MeetingAutoStopCoordinator?
+        let meetingActivityDetectionCoordinator: MeetingActivityDetectionCoordinator?
     }
 
     struct Callbacks {
@@ -43,6 +44,7 @@ final class AppEnvironmentConfigurer {
         /// whose taps are armed) can never start a model-less dictation, while
         /// the practice box can still run a real one.
         let isOnboardingBlockingDictation: () -> Bool
+        let isActivityRecordingSuppressed: @MainActor () -> Bool
     }
 
     private let transcriptionViewModel: TranscriptionViewModel
@@ -171,8 +173,6 @@ final class AppEnvironmentConfigurer {
             entitlementsService: env.entitlementsService,
             launchAtLoginService: env.launchAtLoginService,
             checkoutURL: env.checkoutURL,
-            customWordRepo: env.customWordRepo,
-            snippetRepo: env.snippetRepo,
             sttClient: env.sttScheduler,
             speechEngineSwitcher: env.sttScheduler,
             speechEngineSwitchAvailabilityProvider: env.sttScheduler,
@@ -205,7 +205,6 @@ final class AppEnvironmentConfigurer {
         vocabularyBackupViewModel.configure(service: vocabularyBackupService) { [weak self] in
             self?.customWordsViewModel.loadWords()
             self?.textSnippetsViewModel.loadSnippets()
-            self?.settingsViewModel.refreshStats()
         }
         promptsViewModel.configure(
             repo: env.promptRepo,
@@ -367,6 +366,7 @@ final class AppEnvironmentConfigurer {
         coordinatorRefs.dictation = dictationCoordinator
 
         var meetingAutoStopCoordinator: MeetingAutoStopCoordinator?
+        var meetingActivityDetectionCoordinator: MeetingActivityDetectionCoordinator?
         var calendarCoordinator: MeetingAutoStartCoordinator?
         var isMeetingAutoStopObservingRecording = false
         let endMeetingAutoStopObservation = {
@@ -414,15 +414,18 @@ final class AppEnvironmentConfigurer {
                 )
             },
             onQueuedTranscriptionReady: { [weak self] transcription, canPresent in
-                self?.handleMeetingTranscriptReady(
+                guard let self else { return }
+                let wasDetailRetry = self.transcriptionViewModel.finishMeetingFinalizationRetry(id: transcription.id)
+                self.handleMeetingTranscriptReady(
                     transcription,
                     preferences: env.runtimePreferences,
-                    canPresent: canPresent,
+                    canPresent: canPresent && !wasDetailRetry,
                     openMainWindow: callbacks.onOpenMainWindow
                 )
             },
             onQueuedTranscriptionFailed: { [weak self] transcriptionID, content in
                 guard let self else { return }
+                self.transcriptionViewModel.finishMeetingFinalizationRetry(id: transcriptionID)
                 self.transcriptionViewModel.refreshCurrentTranscriptionIfMatching(
                     id: transcriptionID
                 )
@@ -434,12 +437,14 @@ final class AppEnvironmentConfigurer {
                 coordinatorRefs.dictation?.hideIdlePill()
                 isMeetingAutoStopObservingRecording = true
                 meetingAutoStopCoordinator?.recordingDidStart()
+                meetingActivityDetectionCoordinator?.recordingDidBegin()
             },
             onRecordingStopping: {
                 endMeetingAutoStopObservation()
             },
             onFlowReturnedToIdle: {
                 endMeetingAutoStopObservation()
+                meetingActivityDetectionCoordinator?.recordingFlowDidReturnToIdle()
                 callbacks.onMenuBarIconUpdate()
                 guard coordinatorRefs.dictation?.isDictationActive != true else { return }
                 coordinatorRefs.dictation?.showIdlePill()
@@ -456,6 +461,7 @@ final class AppEnvironmentConfigurer {
         }
         libraryViewModel.onRetryMeetingTranscription = retryMeetingFinalization
         meetingsWorkspaceViewModel.recentMeetingsViewModel.onRetryMeetingTranscription = retryMeetingFinalization
+        transcriptionViewModel.onRetryMeetingFinalization = retryMeetingFinalization
 
         Task { [weak self] in
             do {
@@ -579,12 +585,34 @@ final class AppEnvironmentConfigurer {
             meetingAutoStopCoordinator = coordinator
         }
 
+        if AppFeatures.meetingRecordingEnabled, AppFeatures.meetingActivityDetectionEnabled {
+            let coordinator = MeetingActivityDetectionCoordinator(
+                settingsViewModel: settingsViewModel,
+                isRecordingActive: { [weak meetingCoordinator] in
+                    meetingCoordinator?.isCapturingMeetingAudioForAutoStop == true
+                },
+                isMeetingFlowBusy: { [weak meetingCoordinator] in
+                    meetingCoordinator?.canStartMeetingRecording == false
+                },
+                isDictationActive: { [weak dictationCoordinator] in
+                    dictationCoordinator?.isBusyForMeetingRecording == true
+                },
+                isStartSuppressed: callbacks.isActivityRecordingSuppressed,
+                onRecordingConfirmed: { [weak meetingCoordinator] in
+                    meetingCoordinator?.startRecording(trigger: .activityDetection, presentLivePanelWhenReady: true)
+                }
+            )
+            coordinator.start()
+            meetingActivityDetectionCoordinator = coordinator
+        }
+
         return Runtime(
             dictationFlowCoordinator: dictationCoordinator,
             meetingRecordingFlowCoordinator: meetingCoordinator,
             hotkeyCoordinator: hotkeyCoordinator,
             meetingAutoStartCoordinator: calendarCoordinator,
-            meetingAutoStopCoordinator: meetingAutoStopCoordinator
+            meetingAutoStopCoordinator: meetingAutoStopCoordinator,
+            meetingActivityDetectionCoordinator: meetingActivityDetectionCoordinator
         )
     }
 

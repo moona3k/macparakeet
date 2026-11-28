@@ -45,12 +45,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isEnabled: { UserDefaultsAppRuntimePreferences.meetingURLControlEnabled() },
         execute: { [weak self] command in
             guard let self, !self.onboardingWindowController.isVisible,
-                  !self.isPresentingQuitAlert, self.meetingQuitTask == nil else { return }
+                  !self.isPresentingQuitAlert, self.meetingQuitTask == nil,
+                  !self.savedMeetingNotesCoordinator.isPreparingToQuit else { return }
             self.meetingRecordingFlowCoordinator?.handleURLCommand(command)
+        }
+    )
+    private lazy var dictationURLCommandRouter = DictationURLCommandRouter(
+        scheme: Bundle.main.bundleIdentifier == AppPaths.developmentBundleIdentifier ? "macparakeet-dev" : "macparakeet",
+        isEnabled: { UserDefaultsAppRuntimePreferences.dictationURLControlEnabled() },
+        execute: { [weak self] command in
+            guard let self, !self.onboardingWindowController.isVisible,
+                  !self.isPresentingQuitAlert, self.meetingQuitTask == nil,
+                  !self.savedMeetingNotesCoordinator.isPreparingToQuit else { return }
+            self.dictationFlowCoordinator?.handleURLCommand(command)
         }
     )
     private var meetingAutoStartCoordinator: MeetingAutoStartCoordinator?
     private var meetingAutoStopCoordinator: MeetingAutoStopCoordinator?
+    private var meetingActivityDetectionCoordinator: MeetingActivityDetectionCoordinator?
     /// Productized Transforms coordinator (ADR-022). Owns the process-wide
     /// `TransformsHotkeyRegistry` + dispatch from registered hotkeys to the
     /// `TransformExecutor` pipeline. Gated on `AppFeatures.transformsEnabled`.
@@ -400,7 +412,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - App Lifecycle
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        meetingURLCommandRouter.open(urls)
+        for url in urls {
+            meetingURLCommandRouter.open([url])
+            dictationURLCommandRouter.open([url])
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -420,6 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         applyAppAppearance()
+        Task { await SoundManager.shared.dictationSounds.prepareCustomSounds() }
         startEnvironmentSetup()
         menuBarCoordinator.setupMainMenu()
         menuBarCoordinator.setMenuBarIconVisible(settingsViewModel.showMenuBarIcon)
@@ -448,6 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyCoordinator?.stopAll()
         meetingAutoStartCoordinator?.stop()
         meetingAutoStopCoordinator?.stop()
+        meetingActivityDetectionCoordinator?.stop()
         transformsCoordinator?.stop()
         voiceControlCoordinator?.shutdown()
         settingsObserverCoordinator.stopObserving()
@@ -482,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        meetingActivityDetectionCoordinator?.dismissPromptForQuit()
         // Repeated Quit commands share the original deferred decision. Do not
         // replace its completion or cancel it while notes are being saved.
         if savedMeetingNotesCoordinator.isPreparingToQuit { return .terminateLater }
@@ -502,6 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 sender.reply(toApplicationShouldTerminate: false)
                 _ = self.presentActiveMeetingQuitAlert()
             } else {
+                self.meetingActivityDetectionCoordinator?.stop()
                 sender.reply(toApplicationShouldTerminate: true)
             }
         }) {
@@ -509,6 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         guard meetingRecordingFlowCoordinator?.quitState != nil else {
+            meetingActivityDetectionCoordinator?.stop()
             return .terminateNow
         }
 
@@ -568,6 +588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             } catch {
                 meetingURLCommandRouter.discardPending()
+                dictationURLCommandRouter.discardPending()
                 presentEnvironmentSetupError(error)
             }
         }
@@ -668,6 +689,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 isOnboardingBlockingDictation: { [weak self] in
                     self?.onboardingWindowController.isBlockingDictation ?? false
+                },
+                isActivityRecordingSuppressed: { [weak self] in
+                    guard let self else { return true }
+                    return self.onboardingWindowController.isVisible
+                        || self.savedMeetingNotesCoordinator.isPreparingToQuit
+                        || self.isPresentingQuitAlert || self.meetingQuitTask != nil
                 }
             )
         )
@@ -692,6 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyCoordinator = runtime.hotkeyCoordinator
         meetingAutoStartCoordinator = runtime.meetingAutoStartCoordinator
         meetingAutoStopCoordinator = runtime.meetingAutoStopCoordinator
+        meetingActivityDetectionCoordinator = runtime.meetingActivityDetectionCoordinator
         applyInstantDictationPreference(refreshWarmCapture: false)
 
         // Shared resolver for the user's LLM provider — returns the live
@@ -761,11 +789,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 conflictingHotkeys: { [weak self] in
                     guard let self else { return [] }
                     let transforms = (try? env.promptRepo.fetchVisible(category: .transform)) ?? []
-                    return [self.settingsViewModel.hotkeyTrigger, self.settingsViewModel.pushToTalkHotkeyTrigger,
-                            self.settingsViewModel.alternateHandsFreeHotkeyTrigger,
-                            self.settingsViewModel.alternatePushToTalkHotkeyTrigger,
-                            self.settingsViewModel.meetingHotkeyTrigger, self.settingsViewModel.fileTranscriptionHotkeyTrigger,
-                            self.settingsViewModel.youtubeTranscriptionHotkeyTrigger]
+                    return [
+                        self.settingsViewModel.hotkeyTrigger, self.settingsViewModel.pushToTalkHotkeyTrigger,
+                        self.settingsViewModel.alternateHandsFreeHotkeyTrigger,
+                        self.settingsViewModel.alternatePushToTalkHotkeyTrigger,
+                        self.settingsViewModel.meetingHotkeyTrigger,
+                        self.settingsViewModel.fileTranscriptionHotkeyTrigger,
+                        self.settingsViewModel.youtubeTranscriptionHotkeyTrigger,
+                    ]
                         + transforms.compactMap { $0.shortcut?.hotkeyTrigger }
                 }
             )
@@ -781,6 +812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarCoordinator.refreshTranscriptionHotkeyShortcuts()
         onboardingCoordinator.maybeShow(environment: env)
         meetingURLCommandRouter.finishLaunching()
+        dictationURLCommandRouter.finishLaunching()
         scheduleDeferredSpeechPreWarm(environment: env)
         let recoveryTask = meetingRecoveryCoordinator.scheduleLaunchRecoveryScanIfReady(environment: env)
         meetingAudioRetentionSweepCoordinator.scheduleLaunchSweep(environment: env, after: recoveryTask)
@@ -1153,6 +1185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateCancel
         }
         guard let quitState = meetingRecordingFlowCoordinator?.quitState else {
+            meetingActivityDetectionCoordinator?.stop()
             return .terminateNow
         }
         isPresentingQuitAlert = true
