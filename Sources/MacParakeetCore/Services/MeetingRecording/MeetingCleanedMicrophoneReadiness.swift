@@ -90,6 +90,11 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
     private let task: Task<MeetingCleanedMicrophoneRenderCompletion, Never>?
     private let fileManager: UncheckedSendableBox<FileManager>?
     private let notScheduledReason: MeetingCleanedMicrophoneRoutingReason?
+    /// A refresh of an archived meeting shares `outputURL` with any other run
+    /// on the same folder (app and CLI have no common owner). It therefore
+    /// never deletes the published file: a render replaces it atomically and a
+    /// failed or timed-out one leaves it for the next attempt.
+    private let preservesExistingOutput: Bool
     private let deferredPreparation: DeferredMeetingCleanedMicrophonePreparation?
 
     private init(
@@ -98,6 +103,7 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
         task: Task<MeetingCleanedMicrophoneRenderCompletion, Never>?,
         fileManager: FileManager?,
         notScheduledReason: MeetingCleanedMicrophoneRoutingReason?,
+        preservesExistingOutput: Bool = false,
         deferredPreparation: DeferredMeetingCleanedMicrophonePreparation? = nil
     ) {
         self.outputURL = outputURL
@@ -105,6 +111,7 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
         self.task = task
         self.fileManager = fileManager.map(UncheckedSendableBox.init)
         self.notScheduledReason = notScheduledReason
+        self.preservesExistingOutput = preservesExistingOutput
         self.deferredPreparation = deferredPreparation
     }
 
@@ -137,14 +144,16 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
         outputURL: URL,
         task: Task<MeetingCleanedMicrophoneRenderCompletion, Never>,
         candidateOutputURL: URL? = nil,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        preservesExistingOutput: Bool = false
     ) -> MeetingCleanedMicrophoneReadiness {
         MeetingCleanedMicrophoneReadiness(
             outputURL: outputURL,
             candidateOutputURL: candidateOutputURL,
             task: task,
             fileManager: fileManager,
-            notScheduledReason: nil
+            notScheduledReason: nil,
+            preservesExistingOutput: preservesExistingOutput
         )
     }
 
@@ -207,8 +216,20 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
 
         let fileManager = fileManager?.value ?? .default
         do {
-            try? fileManager.removeItem(at: outputURL)
-            try fileManager.moveItem(at: renderedURL, to: outputURL)
+            if preservesExistingOutput, fileManager.fileExists(atPath: outputURL.path) {
+                // An empty or undecodable candidate must not replace a retained
+                // artifact, or the next archive load would no longer see it.
+                guard MeetingRecordingOutput.isViableCleanedMicrophoneFile(
+                    at: renderedURL, fileManager: fileManager)
+                else {
+                    discardCandidateOutputs()
+                    return .fallback(.rawInvalidArtifact)
+                }
+                _ = try fileManager.replaceItemAt(outputURL, withItemAt: renderedURL)
+            } else {
+                try? fileManager.removeItem(at: outputURL)
+                try fileManager.moveItem(at: renderedURL, to: outputURL)
+            }
             if renderedURL != candidateOutputURL {
                 try? fileManager.removeItem(at: candidateOutputURL)
             }
@@ -224,7 +245,7 @@ struct MeetingCleanedMicrophoneReadiness: Sendable {
         if let candidateOutputURL {
             try? fileManager.removeItem(at: candidateOutputURL)
         }
-        if let outputURL {
+        if let outputURL, !preservesExistingOutput {
             try? fileManager.removeItem(at: outputURL)
         }
     }
@@ -408,16 +429,19 @@ enum MeetingCleanedMicrophoneRenderScheduler {
         sessionID: UUID,
         conditionerFactory: @escaping @Sendable () -> any MicConditioning,
         fileManager: FileManager,
-        eventName: String
+        eventName: String,
+        preservesExistingOutput: Bool = false
     ) -> MeetingCleanedMicrophoneReadiness {
         guard let microphoneURL else {
-            discardArtifact(
-                at: outputURL,
-                sessionID: sessionID,
-                reason: "missing_microphone",
-                fileManager: fileManager,
-                eventName: eventName
-            )
+            if !preservesExistingOutput {
+                discardArtifact(
+                    at: outputURL,
+                    sessionID: sessionID,
+                    reason: "missing_microphone",
+                    fileManager: fileManager,
+                    eventName: eventName
+                )
+            }
             appendDiagnostic(
                 eventName: eventName,
                 sessionID: sessionID,
@@ -427,13 +451,15 @@ enum MeetingCleanedMicrophoneRenderScheduler {
             return .notScheduled(reason: .rawRenderFailed)
         }
         guard let systemURL else {
-            discardArtifact(
-                at: outputURL,
-                sessionID: sessionID,
-                reason: "missing_system_reference",
-                fileManager: fileManager,
-                eventName: eventName
-            )
+            if !preservesExistingOutput {
+                discardArtifact(
+                    at: outputURL,
+                    sessionID: sessionID,
+                    reason: "missing_system_reference",
+                    fileManager: fileManager,
+                    eventName: eventName
+                )
+            }
             appendDiagnostic(
                 eventName: eventName,
                 sessionID: sessionID,
@@ -444,13 +470,15 @@ enum MeetingCleanedMicrophoneRenderScheduler {
         }
         let rendererFileManager = UncheckedSendableBox(fileManager)
         let candidateOutputURL = candidateOutputURL(for: outputURL, sessionID: sessionID)
-        discardArtifact(
-            at: outputURL,
-            sessionID: sessionID,
-            reason: "prepare_candidate_render",
-            fileManager: fileManager,
-            eventName: eventName
-        )
+        if !preservesExistingOutput {
+            discardArtifact(
+                at: outputURL,
+                sessionID: sessionID,
+                reason: "prepare_candidate_render",
+                fileManager: fileManager,
+                eventName: eventName
+            )
+        }
         discardArtifact(
             at: candidateOutputURL,
             sessionID: sessionID,
@@ -516,7 +544,8 @@ enum MeetingCleanedMicrophoneRenderScheduler {
             outputURL: outputURL,
             task: task,
             candidateOutputURL: candidateOutputURL,
-            fileManager: fileManager
+            fileManager: fileManager,
+            preservesExistingOutput: preservesExistingOutput
         )
     }
 
@@ -524,15 +553,18 @@ enum MeetingCleanedMicrophoneRenderScheduler {
         outputURL: URL,
         sessionID: UUID,
         fileManager: FileManager,
-        eventName: String
+        eventName: String,
+        preservesExistingOutput: Bool = false
     ) -> MeetingCleanedMicrophoneReadiness {
-        discardArtifact(
-            at: outputURL,
-            sessionID: sessionID,
-            reason: "predicted_render_timeout",
-            fileManager: fileManager,
-            eventName: eventName
-        )
+        if !preservesExistingOutput {
+            discardArtifact(
+                at: outputURL,
+                sessionID: sessionID,
+                reason: "predicted_render_timeout",
+                fileManager: fileManager,
+                eventName: eventName
+            )
+        }
         appendDiagnostic(
             eventName: eventName,
             sessionID: sessionID,
@@ -685,6 +717,82 @@ enum MeetingCleanedMicrophoneRenderScheduler {
 }
 
 extension MeetingRecordingOutput {
+    /// True when an archived meeting carries a cleaned microphone that no
+    /// render of this revision produced (issue #1249). A freshly stopped or
+    /// recovered meeting already owns a readiness handle and is never stale.
+    func hasStaleCleanedMicrophone(fileManager: FileManager = .default) -> Bool {
+        guard cleanedMicrophoneReadiness == nil, cleanedMicrophoneAudioURL != nil else {
+            return false
+        }
+        // Without readable metadata the render could not record its revision
+        // either, so leave the artifact alone.
+        guard let metadata = try? MeetingRecordingMetadataStore.load(
+            from: folderURL, fileManager: fileManager)
+        else {
+            return false
+        }
+        return metadata.echoSuppression?.rendererRevision != MeetingCleanedMicRenderer.currentRevision
+    }
+
+    /// Re-derives the cleaned microphone from the preserved raw sources
+    /// (ADR-028) and returns the output that waits on that render. The
+    /// resolution that follows is the one stop and recovery already use, so a
+    /// slow or failed render falls back to the raw microphone.
+    func schedulingCleanedMicrophoneRefresh(
+        conditionerFactory: @escaping @Sendable () -> any MicConditioning,
+        policy: MeetingCleanedMicrophoneReadinessPolicy,
+        fileManager: FileManager = .default
+    ) -> MeetingRecordingOutput {
+        let outputURL = folderURL.appendingPathComponent(
+            MeetingCleanedMicRenderer.cleanedMicrophoneFileName)
+        let eventName = "meeting_retranscribe_cleaned_mic"
+        let readiness: MeetingCleanedMicrophoneReadiness
+        if policy.shouldAttemptRender(for: durationSeconds) {
+            readiness = MeetingCleanedMicrophoneRenderScheduler.schedule(
+                outputURL: outputURL,
+                microphoneURL: sourceAlignment.microphone == nil ? nil : microphoneAudioURL,
+                systemURL: sourceAlignment.system == nil ? nil : systemAudioURL,
+                sourceAlignment: sourceAlignment,
+                sessionID: sessionID,
+                conditionerFactory: conditionerFactory,
+                fileManager: fileManager,
+                eventName: eventName,
+                preservesExistingOutput: true
+            )
+        } else {
+            readiness = MeetingCleanedMicrophoneRenderScheduler.skipPredictedRenderTimeout(
+                outputURL: outputURL,
+                sessionID: sessionID,
+                fileManager: fileManager,
+                eventName: eventName,
+                preservesExistingOutput: true
+            )
+        }
+        return MeetingRecordingOutput(
+            sessionID: sessionID,
+            displayName: displayName,
+            folderURL: folderURL,
+            mixedAudioURL: mixedAudioURL,
+            microphoneAudioURL: microphoneAudioURL,
+            systemAudioURL: systemAudioURL,
+            cleanedMicrophoneAudioURL: outputURL,
+            cleanedMicrophoneReadiness: readiness,
+            durationSeconds: durationSeconds,
+            sourceAlignment: sourceAlignment,
+            captureReport: captureReport,
+            speechEngine: speechEngine,
+            speechEngineWasCaptured: speechEngineWasCaptured,
+            previewSpeechEngine: previewSpeechEngine,
+            startContext: startContext,
+            userNotes: userNotes,
+            calendarEventSnapshot: calendarEventSnapshot,
+            meetingTypeId: meetingTypeId,
+            startedAt: startedAt,
+            audioRetentionStartedAt: audioRetentionStartedAt,
+            titleOverride: titleOverride
+        )
+    }
+
     func resolvedMicrophoneTranscriptionSource(
         policy: MeetingCleanedMicrophoneReadinessPolicy = .production,
         fileManager: FileManager = .default
@@ -802,7 +910,10 @@ extension MeetingRecordingOutput {
                     modelVersion: existing.modelVersion,
                     renderDurationMs: existing.renderDurationMs,
                     delayEstimateMs: existing.delayEstimateMs,
-                    probeBestCorrelation: existing.probeBestCorrelation
+                    probeBestCorrelation: existing.probeBestCorrelation,
+                    // An undecodable artifact must not stay marked current, or
+                    // a later re-transcription would never replace it.
+                    rendererRevision: nil
                 )
             case .rawTimeout, .rawRenderFailed, .rawMissingSystemReference, .rawNoAECAssets,
                 .skippedNoEchoPath, .predictedRenderTimeout:
@@ -815,7 +926,12 @@ extension MeetingRecordingOutput {
             modelVersion: renderSummary?.modelVersion,
             renderDurationMs: renderSummary?.renderDurationMs,
             delayEstimateMs: renderSummary?.delayEstimateMs,
-            probeBestCorrelation: renderSummary?.probeBestCorrelation
+            probeBestCorrelation: renderSummary?.probeBestCorrelation,
+            // Only a render that published a validated artifact certifies it. A
+            // skipped or invalid one may leave an older file in place, which
+            // must stay stale so the next re-transcription tries again.
+            rendererRevision: reason == .cleanedUsed && renderSummary != nil
+                ? MeetingCleanedMicRenderer.currentRevision : nil
         )
     }
 
