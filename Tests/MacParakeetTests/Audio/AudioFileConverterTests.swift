@@ -250,12 +250,22 @@ final class AudioFileConverterTests: XCTestCase {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         let stdout = Pipe()
+        // A file, not a pipe: reading stdout to the end must not deadlock on a full stderr buffer.
+        let stderrURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ffmpeg-test-stderr-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: stderrURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: stderrURL) }
+        let stderrHandle = try FileHandle(forWritingTo: stderrURL)
+        defer { try? stderrHandle.close() }
         process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
+        process.standardError = stderrHandle
         try process.run()
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
+        let stderr = (try? String(contentsOf: stderrURL, encoding: .utf8)) ?? ""
+        XCTAssertEqual(
+            process.terminationStatus, 0,
+            "ffmpeg \(arguments.joined(separator: " ")) failed: \(stderr)")
         return data
     }
 
