@@ -101,7 +101,9 @@ live session; health does not tell the user to restart solely because the
 The v1 folder can contain these stable filenames:
 
 - `meeting-playback.m4a`: mixed playback/export audio referenced by
-  `transcriptions.filePath` while retained.
+  `transcriptions.filePath` while retained. Dual-source playback may carry a
+  static, capped gain on its quieter channel; its levels are not the raw
+  capture levels, which stay in the `*-raw.m4a` files.
 - `microphone-raw.m4a`: optional source mic audio.
 - `system-raw.m4a`: optional source system audio.
 - `microphone-cleaned.m4a`: optional derived echo-cancelled mic (16 kHz mono),

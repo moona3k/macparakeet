@@ -30,6 +30,45 @@ public extension AudioFileConverting {
 public final class AudioFileConverter: AudioFileConverting, Sendable {
     public init() {}
 
+    /// Static per-source gains applied when building the stereo meeting playback.
+    /// The raw sources are never modified; only `meeting-playback.m4a` is leveled.
+    public struct PlaybackGains: Sendable, Equatable {
+        public static let unity = PlaybackGains(microphoneDb: 0, systemDb: 0)
+
+        /// Gap below which the sources already sound balanced enough to leave alone.
+        static let deadbandDb = 2.0
+        /// Cap on the boost, because gain raises the room noise of a quiet
+        /// microphone together with its speech. 24 dB closes most of a built-in
+        /// microphone's gap without turning its noise floor into the loudest thing.
+        static let maxBoostDb = 24.0
+
+        public let microphoneDb: Double
+        public let systemDb: Double
+
+        public init(microphoneDb: Double, systemDb: Double) {
+            self.microphoneDb = microphoneDb
+            self.systemDb = systemDb
+        }
+
+        /// Boosts only the quieter source toward the louder one. Loudness is the
+        /// gated integrated loudness (LUFS) of each raw source, so silence between
+        /// phrases does not count as level. A missing measurement means no gain.
+        public static func matching(
+            microphoneLUFS: Double?,
+            systemLUFS: Double?
+        ) -> PlaybackGains {
+            guard let microphoneLUFS, let systemLUFS,
+                microphoneLUFS.isFinite, systemLUFS.isFinite
+            else { return .unity }
+            let gap = systemLUFS - microphoneLUFS
+            guard abs(gap) > deadbandDb else { return .unity }
+            let boost = min(abs(gap), maxBoostDb)
+            return gap > 0
+                ? PlaybackGains(microphoneDb: boost, systemDb: 0)
+                : PlaybackGains(microphoneDb: 0, systemDb: boost)
+        }
+    }
+
     /// Supported audio extensions
     public static let supportedAudioExtensions: Set<String> = [
         "mp3", "wav", "m4a", "flac", "ogg", "opus"
@@ -156,7 +195,8 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
     public func ffmpegMixArguments(
         inputPaths: [String],
         outputPath: String,
-        sourceAlignment: MeetingSourceAlignment? = nil
+        sourceAlignment: MeetingSourceAlignment? = nil,
+        playbackGains: PlaybackGains = .unity
     ) -> [String] {
         var args = ["-nostdin"]
         for inputPath in inputPaths {
@@ -171,7 +211,8 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
                 "-filter_complex",
                 dualSourceMixFilter(
                     microphoneDelayMs: microphoneDelayMs,
-                    systemDelayMs: systemDelayMs
+                    systemDelayMs: systemDelayMs,
+                    playbackGains: playbackGains
                 ),
                 "-map", "[a]"
             ])
@@ -209,13 +250,24 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
         return args
     }
 
-    private func dualSourceMixFilter(microphoneDelayMs: Int, systemDelayMs: Int) -> String {
+    private func dualSourceMixFilter(
+        microphoneDelayMs: Int,
+        systemDelayMs: Int,
+        playbackGains: PlaybackGains
+    ) -> String {
         [
-            "[0:a]pan=stereo|c0=c0|c1=0*c0,adelay=\(stereoDelay(microphoneDelayMs))[a0]",
-            "[1:a]pan=stereo|c0=0*c0|c1=c0,adelay=\(stereoDelay(systemDelayMs))[a1]",
+            "[0:a]\(gainStage(playbackGains.microphoneDb))pan=stereo|c0=c0|c1=0*c0,adelay=\(stereoDelay(microphoneDelayMs))[a0]",
+            "[1:a]\(gainStage(playbackGains.systemDb))pan=stereo|c0=0*c0|c1=c0,adelay=\(stereoDelay(systemDelayMs))[a1]",
             "[a0][a1]amix=inputs=2:duration=longest:normalize=0[a]",
         ]
         .joined(separator: ";")
+    }
+
+    /// Static gain followed by a limiter so a boosted quiet source cannot clip.
+    /// Empty at unity, which keeps the filter graph identical to the unleveled mix.
+    private func gainStage(_ gainDb: Double) -> String {
+        guard gainDb > 0 else { return "" }
+        return "volume=\(String(format: "%.1f", gainDb))dB,alimiter=limit=0.95:level=disabled,"
     }
 
     private func stereoDelay(_ delayMs: Int) -> String {
@@ -297,12 +349,21 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
             }
         }
 
+        let playbackGains = inputURLs.count == 2
+            ? await measuredPlaybackGains(
+                ffmpegPath: ffmpegPath,
+                microphoneURL: inputURLs[0],
+                systemURL: inputURLs[1]
+            )
+            : .unity
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ffmpegPath)
         process.arguments = ffmpegMixArguments(
             inputPaths: inputURLs.map(\.path),
             outputPath: outputURL.path,
-            sourceAlignment: sourceAlignment
+            sourceAlignment: sourceAlignment,
+            playbackGains: playbackGains
         )
 
         let tempDir = try ensureTempDir()
@@ -324,6 +385,64 @@ public final class AudioFileConverter: AudioFileConverting, Sendable {
         }
 
         succeeded = true
+    }
+
+    /// Best-effort leveling for the stereo playback: any failure to measure
+    /// leaves the mix at unity rather than failing the meeting's finalization.
+    private func measuredPlaybackGains(
+        ffmpegPath: String,
+        microphoneURL: URL,
+        systemURL: URL
+    ) async -> PlaybackGains {
+        async let microphone = integratedLoudness(ffmpegPath: ffmpegPath, url: microphoneURL)
+        async let system = integratedLoudness(ffmpegPath: ffmpegPath, url: systemURL)
+        return PlaybackGains.matching(
+            microphoneLUFS: await microphone,
+            systemLUFS: await system
+        )
+    }
+
+    private func integratedLoudness(ffmpegPath: String, url: URL) async -> Double? {
+        guard let tempDir = try? ensureTempDir() else { return nil }
+        let stderrURL = tempDir.appendingPathComponent("ffmpeg-loudness-stderr-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: stderrURL) }
+        guard FileManager.default.createFile(atPath: stderrURL.path, contents: Data()),
+            let stderrHandle = try? FileHandle(forWritingTo: stderrURL)
+        else { return nil }
+        defer { stderrHandle.closeFile() }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpegPath)
+        process.arguments = Self.loudnessArguments(inputPath: url.path)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrHandle
+        do {
+            try await runProcessAndWait(process, timeout: 120)
+        } catch {
+            return nil
+        }
+        guard process.terminationStatus == 0 else { return nil }
+        stderrHandle.synchronizeFile()
+        let output = (try? String(contentsOf: stderrURL, encoding: .utf8)) ?? ""
+        return Self.parseIntegratedLoudness(output)
+    }
+
+    static func loudnessArguments(inputPath: String) -> [String] {
+        ["-nostdin", "-hide_banner", "-i", inputPath, "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]
+    }
+
+    /// Reads the integrated loudness (`I:`) from the final `Summary:` block of
+    /// FFmpeg's `ebur128` filter. `nil` for silence (`-inf`) or unparsable output.
+    static func parseIntegratedLoudness(_ stderr: String) -> Double? {
+        guard let summary = stderr.range(of: "Summary:", options: .backwards) else { return nil }
+        for line in stderr[summary.upperBound...].split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("I:"), trimmed.hasSuffix("LUFS") else { continue }
+            let value = trimmed.dropFirst(2).dropLast(4).trimmingCharacters(in: .whitespaces)
+            guard let lufs = Double(value), lufs.isFinite else { return nil }
+            return lufs
+        }
+        return nil
     }
 
     /// FFmpeg writes a long startup banner ("ffmpeg version X... configuration:

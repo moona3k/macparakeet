@@ -124,6 +124,68 @@ final class AudioFileConverterTests: XCTestCase {
         ))
     }
 
+    func testPlaybackGainsBoostOnlyTheQuieterSource() {
+        let quietMic = AudioFileConverter.PlaybackGains.matching(
+            microphoneLUFS: -40, systemLUFS: -28)
+        XCTAssertEqual(quietMic, .init(microphoneDb: 12, systemDb: 0))
+
+        let quietSystem = AudioFileConverter.PlaybackGains.matching(
+            microphoneLUFS: -20, systemLUFS: -30)
+        XCTAssertEqual(quietSystem, .init(microphoneDb: 0, systemDb: 10))
+    }
+
+    func testPlaybackGainsCapTheBoostAndSkipSmallGaps() {
+        XCTAssertEqual(
+            AudioFileConverter.PlaybackGains.matching(microphoneLUFS: -63, systemLUFS: -34),
+            .init(microphoneDb: AudioFileConverter.PlaybackGains.maxBoostDb, systemDb: 0))
+        XCTAssertEqual(
+            AudioFileConverter.PlaybackGains.matching(microphoneLUFS: -22, systemLUFS: -20),
+            .unity)
+    }
+
+    func testPlaybackGainsStayUnityWithoutAUsableMeasurement() {
+        XCTAssertEqual(
+            AudioFileConverter.PlaybackGains.matching(microphoneLUFS: nil, systemLUFS: -20), .unity)
+        XCTAssertEqual(
+            AudioFileConverter.PlaybackGains.matching(microphoneLUFS: -40, systemLUFS: nil), .unity)
+        XCTAssertEqual(
+            AudioFileConverter.PlaybackGains.matching(
+                microphoneLUFS: -.infinity, systemLUFS: -20), .unity)
+    }
+
+    func testDualSourceMixAppliesGainAndLimiterOnlyToBoostedSource() {
+        let args = AudioFileConverter().ffmpegMixArguments(
+            inputPaths: ["/tmp/mic.m4a", "/tmp/system-raw.m4a"],
+            outputPath: "/tmp/meeting-playback.m4a",
+            playbackGains: .init(microphoneDb: 18, systemDb: 0)
+        )
+
+        XCTAssertTrue(args.contains(
+            "[0:a]volume=18.0dB,alimiter=limit=0.95:level=disabled,pan=stereo|c0=c0|c1=0*c0,adelay=0|0[a0];[1:a]pan=stereo|c0=0*c0|c1=c0,adelay=0|0[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[a]"
+        ))
+    }
+
+    func testIntegratedLoudnessIsParsedFromTheEbur128Summary() {
+        let stderr = """
+            Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'mic.m4a':
+            Summary:
+
+              Integrated loudness:
+                I:         -62.7 LUFS
+                Threshold: -72.7 LUFS
+
+              Loudness range:
+                LRA:         4.8 LU
+            """
+        XCTAssertEqual(try XCTUnwrap(AudioFileConverter.parseIntegratedLoudness(stderr)), -62.7, accuracy: 0.001)
+    }
+
+    func testIntegratedLoudnessIsNilForSilenceOrUnparsableOutput() {
+        XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("Summary:\n\n    I:         -inf LUFS\n"))
+        XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("no summary here"))
+        XCTAssertNil(AudioFileConverter.parseIntegratedLoudness("Summary:\n  Loudness range:\n    LRA: 4 LU\n"))
+    }
+
     func testFFmpegMixArgumentsKeepLongestDualSourceDuration() {
         let converter = AudioFileConverter()
         let args = converter.ffmpegMixArguments(

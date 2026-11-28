@@ -283,7 +283,13 @@ Mic Input    → SharedMicrophoneStream (+ Voice Processing I/O when active)┘ 
   Library row is saved before queue admission returns the recorder to idle.
   The background queue then builds `meeting-playback.m4a`. Dual-input sessions
   preserve source separation as stereo (`L=mic`, `R=system`), while single-input
-  sessions remain mono.
+  sessions remain mono. The quieter dual-input source gets a static boost toward
+  the louder one so a low built-in microphone is audible against the remote side
+  (issue #1250): each raw source's gated integrated loudness is measured with
+  FFmpeg `ebur128`, gaps within 2 dB are left alone, and the boost is capped at
+  24 dB behind a limiter. Only `meeting-playback.m4a` is leveled; the raw sources
+  and transcription are untouched, and a failed measurement leaves the mix at
+  unity.
 - Final meeting STT does **not** transcribe `meeting-playback.m4a`. A background queue
   transcribes the captured source files separately with the engine captured at
   recording start, then merges those fresh results by persisted
