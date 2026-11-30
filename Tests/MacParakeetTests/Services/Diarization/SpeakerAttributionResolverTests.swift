@@ -573,6 +573,38 @@ final class SpeakerAttributionResolverTests: XCTestCase {
         XCTAssertTrue(resolved.unresolvedCorrections.isEmpty)
     }
 
+    func testAssignmentPreservesStoredAnchorOrderWhenOriginalSegmentsOverlap() throws {
+        var transcription = fixture()
+        var early = try XCTUnwrap(transcription.transcriptSegments?.first)
+        early.wordRange = .init(startIndex: 0, endIndexExclusive: 3)
+        var late = early
+        late.id = UUID()
+        late.wordRange = .init(startIndex: 2, endIndexExclusive: 4)
+        transcription.transcriptSegments = [late, early]
+
+        let fingerprint = SpeakerAttributionResolver.fingerprint(for: transcription)
+        let assign = correction(
+            id: UUID(), parentID: nil, sequence: 1,
+            fingerprint: fingerprint, transcription: transcription,
+            command: .assign(
+                targets: [
+                    .init(
+                        anchorTranscriptSegmentIDs: [late.id, early.id],
+                        wordRange: .init(startIndex: 0, endIndexExclusive: 4)
+                    )
+                ],
+                to: .speaker(id: "S2")
+            )
+        )
+        let resolved = SpeakerAttributionResolver.resolve(
+            transcription: transcription, corrections: [assign]
+        )
+
+        XCTAssertTrue(resolved.unresolvedCorrections.isEmpty)
+        XCTAssertEqual(resolved.editableSegments.map(\.anchorTranscriptSegmentIDs), [[late.id, early.id]])
+        XCTAssertEqual(resolved.editableSegments.map(\.assignment), [.speaker(id: "S2")])
+    }
+
     func testExplicitEmptyCursorDoesNotReplayRetainedHistory() {
         let transcription = fixture()
         let fingerprint = SpeakerAttributionResolver.fingerprint(for: transcription)
