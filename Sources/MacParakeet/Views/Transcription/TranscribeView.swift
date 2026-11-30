@@ -139,13 +139,24 @@ struct TranscribeView: View {
                             youTubeCard
                             PortalDropZone(
                                 isDragging: $viewModel.isDragging,
-                                onDrop: { urls in
-                                    guard viewModel.transcribeFiles(urls: urls, source: .dragDrop) else { return false }
+                                onDrop: { drop in
+                                    guard
+                                        viewModel.transcribeFiles(
+                                            urls: drop.urls, source: .dragDrop,
+                                            importedRecordingsFolder: drop.importedRecordingsFolder)
+                                    else { return false }
                                     SoundManager.shared.play(.fileDropped)
                                     return true
                                 },
-                                onImportFailure: {
-                                    viewModel.setError(message: "Could not import the dropped recording.")
+                                onImportFailure: { failure in
+                                    switch failure {
+                                    case .importFailed:
+                                        viewModel.setError(message: "Could not import the dropped recording.")
+                                    case .busy:
+                                        viewModel.setError(
+                                            message: "Another transcription started first. "
+                                                + "Drop the recording again when it finishes.")
+                                    }
                                 },
                                 onBrowse: { openFilePicker() }
                             )

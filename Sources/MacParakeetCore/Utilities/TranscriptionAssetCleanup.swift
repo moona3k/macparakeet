@@ -337,14 +337,47 @@ public enum TranscriptionAssetCleanup {
         fileManager: FileManager,
         importsDirectory: URL = URL(fileURLWithPath: AppPaths.importedRecordingsDir, isDirectory: true)
     ) throws {
-        let root = importsDirectory.standardizedFileURL.resolvingSymlinksInPath()
-        let target = fileURL.standardizedFileURL.resolvingSymlinksInPath()
-        let folder = target.deletingLastPathComponent()
-        guard folder.deletingLastPathComponent().path == root.path,
-            UUID(uuidString: folder.lastPathComponent) != nil
-        else { return }
+        // Resolve only the folder: if the stored path is a symlink, remove the
+        // link itself, never whatever it points to.
+        let folder = fileURL.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard isImportedRecordingFolder(folder, importsDirectory: importsDirectory) else { return }
 
-        try removeItem(at: target, fileManager: fileManager)
+        try removeItem(at: folder.appendingPathComponent(fileURL.lastPathComponent), fileManager: fileManager)
+        removeImportedRecordingFolderIfEmpty(folder, fileManager: fileManager)
+    }
+
+    /// Removes the copies in one `imported-recordings/<UUID>/` folder that no
+    /// transcription claims, then prunes the folder when it is empty. Call it
+    /// once nothing can still save a row for these copies, such as after a
+    /// cancelled or finished import.
+    public static func removeUnclaimedImportedRecordings(
+        in folder: URL,
+        importsDirectory: URL = URL(fileURLWithPath: AppPaths.importedRecordingsDir, isDirectory: true),
+        fileManager: FileManager = .default,
+        isClaimed: (String) -> Bool
+    ) {
+        let resolvedFolder = folder.standardizedFileURL.resolvingSymlinksInPath()
+        guard isImportedRecordingFolder(resolvedFolder, importsDirectory: importsDirectory) else { return }
+
+        let names = (try? fileManager.contentsOfDirectory(atPath: resolvedFolder.path)) ?? []
+        for name in names {
+            let paths = Set([
+                resolvedFolder.appendingPathComponent(name).path,
+                folder.standardizedFileURL.appendingPathComponent(name).path,
+            ])
+            guard !paths.contains(where: isClaimed) else { continue }
+            try? removeItem(at: resolvedFolder.appendingPathComponent(name), fileManager: fileManager)
+        }
+        removeImportedRecordingFolderIfEmpty(resolvedFolder, fileManager: fileManager)
+    }
+
+    private static func isImportedRecordingFolder(_ folder: URL, importsDirectory: URL) -> Bool {
+        let root = importsDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        return folder.deletingLastPathComponent().path == root.path
+            && UUID(uuidString: folder.lastPathComponent) != nil
+    }
+
+    private static func removeImportedRecordingFolderIfEmpty(_ folder: URL, fileManager: FileManager) {
         if (try? fileManager.contentsOfDirectory(atPath: folder.path).isEmpty) == true {
             try? fileManager.removeItem(at: folder)
         }

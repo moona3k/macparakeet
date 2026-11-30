@@ -4,8 +4,8 @@ import SwiftUI
 /// "Portal" effect: lifts, glows, particles drift on hover; contracts on file drop.
 struct PortalDropZone: View {
     @Binding var isDragging: Bool
-    let onDrop: ([URL]) -> Bool
-    let onImportFailure: () -> Void
+    let onDrop: (RecordingDrop) -> Bool
+    let onImportFailure: (RecordingDropFailure) -> Void
     let onBrowse: () -> Void
 
     @State private var browseHovered = false

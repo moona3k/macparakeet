@@ -3,12 +3,27 @@ import MacParakeetCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Dropped files, plus the app-owned `imported-recordings/<UUID>/` folder
+/// when they were copied from a file promise (nil for Finder drops).
+struct RecordingDrop {
+    let urls: [URL]
+    let importedRecordingsFolder: URL?
+}
+
+enum RecordingDropFailure {
+    /// The promised recording could not be copied.
+    case importFailed
+    /// The recording was copied, but other work started meanwhile. The copy is
+    /// removed; the original stays in the source app.
+    case busy
+}
+
 /// Voice Memos offers to export the recording when the drop is accepted.
 @MainActor
 struct PromisedRecordingDropTarget: NSViewRepresentable {
     @Binding var isTargeted: Bool
-    var onFiles: ([URL]) -> Bool
-    var onFailure: () -> Void
+    var onFiles: (RecordingDrop) -> Bool
+    var onFailure: (RecordingDropFailure) -> Void
 
     func makeNSView(context: Context) -> TargetView {
         let view = TargetView()
@@ -24,8 +39,8 @@ struct PromisedRecordingDropTarget: NSViewRepresentable {
 
     final class TargetView: NSView {
         var onTargeted: (Bool) -> Void = { _ in }
-        var onFiles: ([URL]) -> Bool = { _ in false }
-        var onFailure: () -> Void = {}
+        var onFiles: (RecordingDrop) -> Bool = { _ in false }
+        var onFailure: (RecordingDropFailure) -> Void = { _ in }
 
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
             let pasteboard = sender.draggingPasteboard
@@ -41,7 +56,7 @@ struct PromisedRecordingDropTarget: NSViewRepresentable {
             onTargeted(false)
             let pasteboard = sender.draggingPasteboard
             let urls = PromisedRecordingDrop.fileURLs(in: pasteboard)
-            if !urls.isEmpty { return onFiles(urls) }
+            if !urls.isEmpty { return onFiles(RecordingDrop(urls: urls, importedRecordingsFolder: nil)) }
             return PromisedRecordingDrop.receive(pasteboard, onFiles: onFiles, onFailure: onFailure)
         }
     }
@@ -62,7 +77,9 @@ enum PromisedRecordingDrop {
     }
 
     static func receive(
-        _ pasteboard: NSPasteboard, onFiles: @escaping ([URL]) -> Bool, onFailure: @escaping () -> Void
+        _ pasteboard: NSPasteboard,
+        onFiles: @escaping (RecordingDrop) -> Bool,
+        onFailure: @escaping (RecordingDropFailure) -> Void
     ) -> Bool {
         let promises = mediaPromises(in: pasteboard)
         guard !promises.isEmpty else { return false }
@@ -72,7 +89,7 @@ enum PromisedRecordingDrop {
         do {
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
-            onFailure()
+            onFailure(.importFailed)
             return false
         }
 
@@ -99,8 +116,8 @@ enum PromisedRecordingDrop {
     @MainActor
     private final class Delivery {
         let destination: URL
-        let onFiles: ([URL]) -> Bool
-        let onFailure: () -> Void
+        let onFiles: (RecordingDrop) -> Bool
+        let onFailure: (RecordingDropFailure) -> Void
         let queue = OperationQueue()
         var expected: Int
         var files: [URL] = []
@@ -108,7 +125,11 @@ enum PromisedRecordingDrop {
         var settled = false
         var deadline: Task<Void, Never>?
 
-        init(destination: URL, count: Int, onFiles: @escaping ([URL]) -> Bool, onFailure: @escaping () -> Void) {
+        init(
+            destination: URL, count: Int,
+            onFiles: @escaping (RecordingDrop) -> Bool,
+            onFailure: @escaping (RecordingDropFailure) -> Void
+        ) {
             self.destination = destination
             expected = count
             self.onFiles = onFiles
@@ -151,9 +172,16 @@ enum PromisedRecordingDrop {
             deadline?.cancel()
             deadline = nil
             queue.cancelAllOperations()
-            if !failed, !files.isEmpty, onFiles(files) { return }
+            guard !failed, !files.isEmpty else {
+                try? FileManager.default.removeItem(at: destination)
+                onFailure(.importFailed)
+                return
+            }
+            // Accepted copies stay until the view model sweeps the ones that
+            // never get a transcription.
+            if onFiles(RecordingDrop(urls: files, importedRecordingsFolder: destination)) { return }
             try? FileManager.default.removeItem(at: destination)
-            onFailure()
+            onFailure(.busy)
         }
     }
 }
