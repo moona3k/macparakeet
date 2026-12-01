@@ -3356,6 +3356,7 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testLegacyFnSpaceDefaultPairMigratesToCombinedDefaultGesture() {
+        testDefaults.removeObject(forKey: SettingsViewModel.legacyFnSpaceMigrationCompletedKey)
         HotkeyTrigger.fnSpace.save(to: testDefaults)
         HotkeyTrigger.defaultPushToTalk.save(to: testDefaults, defaultsKey: HotkeyTrigger.pushToTalkDefaultsKey)
 
@@ -3375,6 +3376,7 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     func testLegacyFnSpaceDefaultWithoutDedicatedPushToTalkMigratesToCombinedDefaultGesture() {
+        testDefaults.removeObject(forKey: SettingsViewModel.legacyFnSpaceMigrationCompletedKey)
         testDefaults.removeObject(forKey: HotkeyTrigger.pushToTalkDefaultsKey)
         HotkeyTrigger.fnSpace.save(to: testDefaults)
 
@@ -3391,6 +3393,38 @@ final class SettingsViewModelTests: XCTestCase {
             ),
             .defaultPushToTalk
         )
+    }
+
+    func testFnSpaceHandsFreeChosenOnFreshInstallSurvivesRelaunch() {
+        testDefaults.removeObject(forKey: SettingsViewModel.legacyFnSpaceMigrationCompletedKey)
+        testDefaults.removeObject(forKey: HotkeyTrigger.defaultsKey)
+        testDefaults.removeObject(forKey: HotkeyTrigger.pushToTalkDefaultsKey)
+
+        let firstLaunch = SettingsViewModel(defaults: testDefaults)
+        XCTAssertEqual(firstLaunch.hotkeyTrigger, .defaultDictation)
+        XCTAssertTrue(testDefaults.bool(forKey: SettingsViewModel.legacyFnSpaceMigrationCompletedKey))
+        firstLaunch.hotkeyTrigger = .fnSpace
+
+        let relaunch = SettingsViewModel(defaults: testDefaults)
+
+        XCTAssertEqual(relaunch.hotkeyTrigger, .fnSpace)
+        XCTAssertEqual(relaunch.pushToTalkHotkeyTrigger, .defaultPushToTalk)
+        XCTAssertEqual(HotkeyTrigger.current(defaults: testDefaults), .fnSpace)
+    }
+
+    func testFnSpaceHandsFreeChosenAfterLegacyMigrationSurvivesRelaunch() {
+        testDefaults.removeObject(forKey: SettingsViewModel.legacyFnSpaceMigrationCompletedKey)
+        HotkeyTrigger.fnSpace.save(to: testDefaults)
+        HotkeyTrigger.defaultPushToTalk.save(to: testDefaults, defaultsKey: HotkeyTrigger.pushToTalkDefaultsKey)
+
+        let migrated = SettingsViewModel(defaults: testDefaults)
+        XCTAssertEqual(migrated.hotkeyTrigger, .defaultDictation)
+        migrated.hotkeyTrigger = .fnSpace
+
+        let relaunch = SettingsViewModel(defaults: testDefaults)
+
+        XCTAssertEqual(relaunch.hotkeyTrigger, .fnSpace)
+        XCTAssertEqual(HotkeyTrigger.current(defaults: testDefaults), .fnSpace)
     }
 
     func testStoredFnSpaceHandsFreePersistsWhenDedicatedPushToTalkIsCustom() {

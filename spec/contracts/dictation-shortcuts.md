@@ -53,6 +53,9 @@ and that one shortcut's use never silently ends another's take.
   the other unchanged. No default key is claimed.
 - Primary defaults and legacy migrations are unchanged (shared Fn). The
   additional slots never migrate from or replace the primary pair.
+- The legacy `Fn+Space` default migrates once. The first launch that resolves
+  the primary pair sets `dictationLegacyFnSpaceMigrationCompleted`, and after
+  that a stored `Fn+Space` hands-free shortcut is the user's own and is kept.
 - A change to either slot uses the existing role notification to refresh the
   shortcuts, menu hints, and Transform reservations.
 

@@ -196,7 +196,7 @@ dictation shortcut during a hold does not interrupt it. See
 | **Press-and-hold** | Hold the push-to-talk shortcut | Hold-to-talk. Release auto-stops and pastes. |
 | **AI-polished dictation** | Optional extra shortcut, default unset | Tap to start/stop like hands-free (no hold-to-talk variant). Needs a saved AI provider; without one it dictates raw text, so the Settings row says so and links to AI setup. Always runs the AI Formatter for that utterance even when *Use for dictation* is off. The choice is snapshotted at recording start. |
 
-Legacy default installs using `Fn+Space` hands-free plus `Fn` push-to-talk migrate to the shared `Fn` gesture preset. Legacy single-hotkey installs are migrated to the shared default gesture when the stored trigger is `Fn`. Otherwise the old trigger becomes push-to-talk, while hands-free moves to the default `Fn` preset or disables itself if that would conflict.
+Legacy default installs using `Fn+Space` hands-free plus `Fn` push-to-talk migrate to the shared `Fn` gesture preset. That migration runs once, on the first launch that resolves the shortcuts, so a `Fn+Space` hands-free shortcut recorded afterwards is kept. Legacy single-hotkey installs are migrated to the shared default gesture when the stored trigger is `Fn`. Otherwise the old trigger becomes push-to-talk, while hands-free moves to the default `Fn` preset or disables itself if that would conflict.
 
 **Implementation:**
 - The built-in bare-`Fn` gesture uses a listen-only `CGEvent` tap: Fn and every
