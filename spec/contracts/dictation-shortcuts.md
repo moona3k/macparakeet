@@ -56,8 +56,9 @@ and that one shortcut's use never silently ends another's take.
 - The legacy `Fn+Space` default migrates once. The first launch that resolves
   the primary pair sets `dictationLegacyFnSpaceMigrationCompleted`, and after
   that a stored `Fn+Space` hands-free shortcut is the user's own and is kept.
-  A `Fn+Space` shortcut recorded before the flag exists has the same stored
-  form as the legacy default, so it migrates on that first launch as well.
+  A `Fn+Space` shortcut recorded beside the default `Fn` push-to-talk before
+  the flag exists has the same stored form as the legacy default, so it
+  migrates on that first launch as well.
 - A change to either slot uses the existing role notification to refresh the
   shortcuts, menu hints, and Transform reservations.
 
