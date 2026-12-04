@@ -1100,6 +1100,7 @@ public final class SettingsViewModel {
         if resolvedDictationHotkeys.shouldPersistPushToTalk {
             resolvedDictationHotkeys.pushToTalk.save(to: defaults, defaultsKey: HotkeyTrigger.pushToTalkDefaultsKey)
         }
+        defaults.set(true, forKey: Self.legacyFnSpaceMigrationCompletedKey)
         alternateHandsFreeHotkeyTrigger = HotkeyTrigger.current(
             defaults: defaults, defaultsKey: HotkeyTrigger.alternateHandsFreeDefaultsKey, fallback: .disabled
         )
@@ -1430,12 +1431,18 @@ public final class SettingsViewModel {
         )
     }
 
+    /// Set after the first launch that resolves the dictation shortcuts. The legacy
+    /// `Fn+Space` default is indistinguishable from a `Fn+Space` shortcut the user
+    /// recorded later, so that migration runs once and then leaves the stored value alone.
+    static let legacyFnSpaceMigrationCompletedKey = "dictationLegacyFnSpaceMigrationCompleted"
+
     private static func resolveDictationHotkeyTriggers(defaults: UserDefaults) -> (
         handsFree: HotkeyTrigger,
         pushToTalk: HotkeyTrigger,
         shouldPersistHandsFree: Bool,
         shouldPersistPushToTalk: Bool
     ) {
+        let migratesLegacyFnSpace = !defaults.bool(forKey: legacyFnSpaceMigrationCompletedKey)
         let hasHandsFreeTrigger = defaults.object(forKey: HotkeyTrigger.defaultsKey) != nil
         let hasDedicatedPushToTalkTrigger = defaults.object(forKey: HotkeyTrigger.pushToTalkDefaultsKey) != nil
 
@@ -1477,7 +1484,8 @@ public final class SettingsViewModel {
             defaultsKey: HotkeyTrigger.pushToTalkDefaultsKey,
             fallback: .defaultPushToTalk
         )
-        if storedHandsFree == .fnSpace,
+        if migratesLegacyFnSpace,
+           storedHandsFree == .fnSpace,
            pushToTalk == .defaultPushToTalk {
             return (.defaultDictation, .defaultPushToTalk, true, false)
         }
