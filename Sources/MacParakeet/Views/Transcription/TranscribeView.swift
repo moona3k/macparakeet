@@ -139,9 +139,23 @@ struct TranscribeView: View {
                             youTubeCard
                             PortalDropZone(
                                 isDragging: $viewModel.isDragging,
-                                onDrop: { providers in
-                                    viewModel.handleFileDrop(providers: providers) {
-                                        SoundManager.shared.play(.fileDropped)
+                                onDrop: { drop in
+                                    guard
+                                        viewModel.transcribeFiles(
+                                            urls: drop.urls, source: .dragDrop,
+                                            importedRecordingsFolder: drop.importedRecordingsFolder)
+                                    else { return false }
+                                    SoundManager.shared.play(.fileDropped)
+                                    return true
+                                },
+                                onImportFailure: { failure in
+                                    switch failure {
+                                    case .importFailed:
+                                        viewModel.setError(message: "Could not import the dropped recording.")
+                                    case .busy:
+                                        viewModel.setError(
+                                            message: "Another transcription started first. "
+                                                + "Drop the recording again when it finishes.")
                                     }
                                 },
                                 onBrowse: { openFilePicker() }
@@ -180,11 +194,6 @@ struct TranscribeView: View {
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onDrop(of: [.fileURL], isTargeted: $viewModel.isDragging) { providers in
-                viewModel.handleFileDrop(providers: providers) {
-                    SoundManager.shared.play(.fileDropped)
-                }
-            }
         }
     }
 
