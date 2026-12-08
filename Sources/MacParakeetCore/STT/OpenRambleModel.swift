@@ -33,7 +33,7 @@ final class OpenRambleModel: @unchecked Sendable {
             throw OpenRambleError.load(status: status, path: path)
         }
         handle = out
-        OpenRambleLiveModels.register(handle)
+        OpenRambleLiveModels.register(self)
     }
 
     deinit {
@@ -45,13 +45,16 @@ final class OpenRambleModel: @unchecked Sendable {
         defer { computeLock.unlock() }
         guard !closed else { return }
         closed = true
-        guard OpenRambleLiveModels.unregister(handle) else { return }
+        guard OpenRambleLiveModels.unregister(self) else { return }
         transcribe_session_free(handle)
     }
 
     func run(pcm: [Float]) throws -> Transcript {
         guard !pcm.isEmpty else {
             throw OpenRambleError.emptyAudio
+        }
+        guard pcm.count <= Int32.max else {
+            throw OpenRambleError.audioTooLong(samples: pcm.count)
         }
         computeLock.lock()
         defer { computeLock.unlock() }
@@ -104,7 +107,9 @@ final class OpenRambleModel: @unchecked Sendable {
             total += Double(raw.p)
             scored += 1
         }
-        return scored > 0 ? total / Double(scored) : 0
+        // Unscored words must not look like the least confident ones: meeting
+        // dedupe drops low-confidence mic runs, so 1.0 is the neutral fallback.
+        return scored > 0 ? total / Double(scored) : 1
     }
 }
 
@@ -112,6 +117,7 @@ enum OpenRambleError: Error, LocalizedError, Equatable {
     case load(status: transcribe_status, path: String)
     case run(status: transcribe_status)
     case emptyAudio
+    case audioTooLong(samples: Int)
     case closed
 
     var errorDescription: String? {
@@ -122,6 +128,8 @@ enum OpenRambleError: Error, LocalizedError, Equatable {
             return "OpenRamble transcription failed: \(Self.statusText(status))"
         case .emptyAudio:
             return "OpenRamble received empty audio"
+        case .audioTooLong(let samples):
+            return "OpenRamble cannot process \(samples) samples in one run"
         case .closed:
             return "OpenRamble model was closed"
         }
@@ -133,30 +141,33 @@ enum OpenRambleError: Error, LocalizedError, Equatable {
 }
 
 /// Process-wide registry of live transcribe.cpp sessions. `transcribe_open`
-/// makes the session own its model, so closing the session releases both.
+/// makes the session own its model, so closing the session releases both. The
+/// exit handler goes through `close()` so it waits for an in-flight run
+/// instead of freeing a session the runtime is still using.
 private enum OpenRambleLiveModels {
-    nonisolated(unsafe) private static var handles: Set<OpaquePointer> = []
+    private final class WeakModel {
+        weak var value: OpenRambleModel?
+        init(_ value: OpenRambleModel) { self.value = value }
+    }
+
+    nonisolated(unsafe) private static var models: [ObjectIdentifier: WeakModel] = [:]
     private static let lock = NSLock()
     private static let installExitHandler: Void = {
         atexit {
-            let live: Set<OpaquePointer> = OpenRambleLiveModels.lock.withLock {
-                let live = OpenRambleLiveModels.handles
-                OpenRambleLiveModels.handles.removeAll()
-                return live
+            let live: [OpenRambleModel] = OpenRambleLiveModels.lock.withLock {
+                OpenRambleLiveModels.models.values.compactMap(\.value)
             }
-            for handle in live {
-                transcribe_session_free(handle)
-            }
+            for model in live { model.close() }
         }
     }()
 
-    static func register(_ handle: OpaquePointer) {
+    static func register(_ model: OpenRambleModel) {
         _ = installExitHandler
-        _ = lock.withLock { handles.insert(handle) }
+        _ = lock.withLock { models[ObjectIdentifier(model)] = WeakModel(model) }
     }
 
-    /// Returns false when the handle was already closed elsewhere.
-    static func unregister(_ handle: OpaquePointer) -> Bool {
-        lock.withLock { handles.remove(handle) != nil }
+    /// Returns false when the model was already closed elsewhere.
+    static func unregister(_ model: OpenRambleModel) -> Bool {
+        lock.withLock { models.removeValue(forKey: ObjectIdentifier(model)) != nil }
     }
 }

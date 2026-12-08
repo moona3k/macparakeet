@@ -26,20 +26,21 @@ not a MacParakeet corpus result and not a claim about average quality.
 | `en_noisy.wav` | "…on the Mac." | "…on the map." (one word) |
 | `bilingual.wav` | English half transliterated into Cyrillic: "Хелло, это квик тест в оппонен рамбл войс модел ранены локально"; Russian half correct | Both halves correct: "Hello, this is a quick test of the Open Ramble voice model running locally on the Mac. Привет, это быстрый тест модели распознавания речи, работающий локально на Mace." |
 
-Cold-run wall time for the bilingual clip on the CLI: Parakeet v3 ~1.4 s
-(warm model already on disk/in page cache), OpenRamble ~13.6 s (first load:
-mmap of the 740 MB GGUF plus Metal pipeline compilation). Both are CLI process
-times and include their own startup; they are not an apples-to-apples latency
-benchmark.
+CLI wall time for the bilingual clip: Parakeet v3 ~1.4 s, already warm (model
+on disk and in page cache); OpenRamble ~13.6 s on its first, cold run (mmap of
+the 740 MB GGUF plus Metal pipeline compilation), and ~1.7 s on the warm
+rerun. The two labels are not like-for-like: both numbers are CLI process
+times that include their own startup, so this is not a latency benchmark.
 
 ## Why it matters
 
 The candidate is a Parakeet TDT 0.6B fine-tune explicitly trained for noisy
 rooms, background speakers, and bilingual speech. In the one clip where the
 default's language auto-detection visibly failed (English→Cyrillic), the
-candidate kept both languages intact. Noise handling was comparable on this
-single sample; the clean-English miss ("map" for "Mac") is a reminder that the
-preview is not a default replacement.
+candidate kept both languages intact. On the −15 dB noise clip the candidate
+was worse by one word ("map" for "Mac") while the default got the line right,
+and both were correct on clean English. That is one sample in each direction:
+a reminder that the preview is not a default replacement.
 
 The model card's own benchmark (42 suites) reports much larger gains on
 background-speaker and pause-robustness suites; that is the vendor's result,

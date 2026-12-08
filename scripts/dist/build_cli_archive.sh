@@ -42,8 +42,8 @@ if [[ -d "$PACKAGE_FRAMEWORK_DIR" ]]; then
     mkdir -p "$LIBEXEC/Frameworks"
     cp -RH "$fw" "$LIBEXEC/Frameworks/"
   done
-  if ! otool -l "$PACKAGE/macparakeet-cli" 2>/dev/null | grep -q '@executable_path/libexec/Frameworks'; then
-    install_name_tool -add_rpath '@executable_path/libexec/Frameworks' "$PACKAGE/macparakeet-cli"
+  if ! otool -l "$PACKAGE/macparakeet-cli" 2>/dev/null | grep -q '@executable_path/libexec/macparakeet-cli/Frameworks'; then
+    install_name_tool -add_rpath '@executable_path/libexec/macparakeet-cli/Frameworks' "$PACKAGE/macparakeet-cli"
   fi
 fi
 "$ROOT_DIR/scripts/build_ask_helper.sh" "$LIBEXEC/AskAgentHelper"

@@ -50,6 +50,9 @@ public actor OpenRambleEngine: STTTranscribing {
             let transcript = try await Task.detached(priority: .userInitiated) {
                 try model.run(pcm: samples)
             }.value
+            // The C run cannot observe Swift cancellation; report it once the
+            // run returns instead of letting the caller see a success.
+            try Task.checkCancellation()
             return STTResult(
                 text: transcript.text,
                 words: transcript.words.map {
@@ -76,6 +79,10 @@ public actor OpenRambleEngine: STTTranscribing {
         onProgress?("Preparing OpenRamble...")
         try await OpenRambleModelStore.download(onProgress: onProgress)
         try Task.checkCancellation()
+        // Another caller may have finished loading while the download was
+        // awaited; reuse it instead of opening a second 740 MB session.
+        if let model { return model }
+        if let loadTask { return try await loadTask.value }
         onProgress?("Loading OpenRamble...")
 
         let path = OpenRambleModelStore.modelURL.path
@@ -98,8 +105,11 @@ public actor OpenRambleEngine: STTTranscribing {
         loadTask?.cancel()
         _ = try? await loadTask?.value
         loadTask = nil
-        model?.close()
-        model = nil
+        guard let model else { return }
+        self.model = nil
+        // close() waits on the compute lock, so keep it off the actor: an
+        // in-flight run must not block routing or UI calls here.
+        await Task.detached(priority: .utility) { model.close() }.value
     }
 
     public func isReady() -> Bool {

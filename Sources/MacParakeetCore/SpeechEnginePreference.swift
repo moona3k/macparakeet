@@ -544,9 +544,9 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
     public var isEnglishOnly: Bool { self == .v2 || self == .unified }
 
     /// Whether this variant is served by ``ParakeetUnifiedEngine`` (its own
-    /// FluidAudio runtime) rather than the shared TDT `AsrManager`. The STT
-    /// runtime branches on this before touching the `AsrModelVersion`-keyed
-    /// path; it is the single predicate every TDT-only site guards on.
+    /// FluidAudio runtime) rather than the shared TDT `AsrManager`. TDT-only
+    /// sites guard on `asrModelVersion == nil`, which covers both this and
+    /// ``usesOpenRambleEngine``.
     public var usesUnifiedEngine: Bool { self == .unified }
 
     /// Whether this variant is served by ``OpenRambleEngine`` (transcribe.cpp

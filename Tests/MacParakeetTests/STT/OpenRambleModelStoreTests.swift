@@ -40,6 +40,13 @@ final class OpenRambleModelStoreTests: XCTestCase {
         try "stale".write(
             to: directory.appendingPathComponent(".sha256"), atomically: true, encoding: .utf8)
         XCTAssertFalse(OpenRambleModelStore.installed(at: directory))
+
+        // A valid stamp with the wrong byte count must still be rejected.
+        try OpenRambleModelStore.modelSHA256.write(
+            to: directory.appendingPathComponent(".sha256"), atomically: true, encoding: .utf8)
+        try Data("short".utf8).write(
+            to: directory.appendingPathComponent(OpenRambleModelStore.modelFilename))
+        XCTAssertFalse(OpenRambleModelStore.installed(at: directory))
     }
 
     func testCorruptInstallPreservesExistingCache() throws {
@@ -49,15 +56,21 @@ final class OpenRambleModelStoreTests: XCTestCase {
         let marker = destination.appendingPathComponent("previous")
         try Data("valid previous install".utf8).write(to: marker)
 
-        let source = directory.appendingPathComponent("corrupt.gguf")
-        try Data("corrupt".utf8).write(to: source)
-        XCTAssertThrowsError(try OpenRambleModelStore.installModel(at: source, to: destination))
+        let short = directory.appendingPathComponent("short.gguf")
+        try Data("corrupt".utf8).write(to: short)
+        XCTAssertThrowsError(try OpenRambleModelStore.installModel(at: short, to: destination))
+
+        // Same byte count, wrong contents: exercise the SHA-256 path that the
+        // pinned-hash guarantee depends on.
+        let sameSize = directory.appendingPathComponent("sameSize.gguf")
+        try writeSparseModel(at: sameSize)
+        XCTAssertThrowsError(try OpenRambleModelStore.installModel(at: sameSize, to: destination))
         XCTAssertEqual(try Data(contentsOf: marker), Data("valid previous install".utf8))
     }
 
     func testConcurrentInstallsShareOneOperation() async throws {
         let counter = OpenRambleInstallCounter()
-        let installation = OpenRambleInstallation { progress in
+        let installation = ModelInstallation { progress in
             await counter.increment()
             try await Task.sleep(nanoseconds: 300_000_000)
             progress(1)
@@ -82,6 +95,9 @@ final class OpenRambleModelStoreTests: XCTestCase {
         XCTAssertFalse(capabilities.supportsTailPreview)
         XCTAssertTrue(capabilities.providesWordTimestamps)
         XCTAssertFalse(capabilities.supportsCustomVocabulary)
+        // Meeting live preview transcribes one chunk per batch call, which
+        // this engine supports; only dictation tail preview is off.
+        XCTAssertTrue(capabilities.supportsMeetingLivePreview)
         XCTAssertEqual(capabilities.supportedLanguages.mode, .automatic)
         XCTAssertEqual(capabilities.modelLifecycle.variantID, "openramble")
         XCTAssertEqual(capabilities.telemetryIdentity.engineVariant, .fixed("openramble"))

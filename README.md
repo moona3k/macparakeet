@@ -318,14 +318,6 @@ All speech recognition runs locally. Parakeet uses the Neural Engine; optional N
 - **Read the specs** — Architecture decisions and feature specs live in `spec/`
 - **Using a coding agent?** Point it at [`AGENTS.md`](AGENTS.md) — the canonical build/test commands, code style, repo conventions, and links to deeper context for Claude Code, Codex, and friends.
 
-## Support
-
-MacParakeet is free and open source. If it's useful to you, consider [sponsoring](https://github.com/sponsors/moona3k).
-
-## License
-
-GPL-3.0. Free software. [Full license](LICENSE).
-
 ### Optional Orukeet Core ML preview
 
 Settings → Speech Engines offers **Orukeet (preview)** among the Parakeet variants. This local adaptation of Parakeet v3 supports 25 languages and leaves the default model unchanged. The 445 MiB download comes directly from [Hugging Face](https://huggingface.co/oruk/orukeet), is verified against a pinned integrity manifest and SHA-256, and is compiled for your Mac. Cached transcription needs no network connection. Weights are licensed [CC BY-SA 4.0](https://huggingface.co/oruk/orukeet/blob/main/LICENSE). Preview quality should be evaluated on your own recordings.
@@ -337,3 +329,11 @@ The CLI can download it with `macparakeet-cli models download parakeet-orukeet`,
 Settings → Speech Engines offers **OpenRamble v3 (preview)** among the Parakeet variants. It is a Parakeet TDT 0.6B fine-tune for noisy rooms and background speakers, supporting 25 European languages and leaving the default model unchanged. The 740 MB Q8_0 GGUF downloads directly from [Hugging Face](https://huggingface.co/mikwiseman/openramble-voice-v3-gguf), is verified against a pinned revision and SHA-256, and runs locally through `transcribe.cpp` on Metal. Native streaming, tail-window dictation preview, and custom vocabulary are disabled; batch transcription and word timestamps work. Weights are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Preview quality should be evaluated on your own recordings.
 
 The CLI can download it with `macparakeet-cli models download parakeet-openramble`, then use it for one recording with `macparakeet-cli transcribe --parakeet-model openramble recording.wav`.
+
+## Support
+
+MacParakeet is free and open source. If it's useful to you, consider [sponsoring](https://github.com/sponsors/moona3k).
+
+## License
+
+GPL-3.0. Free software. [Full license](LICENSE).

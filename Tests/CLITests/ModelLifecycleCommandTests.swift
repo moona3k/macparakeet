@@ -141,7 +141,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
             isCohereModelDownloaded: { false }
         )
 
-        XCTAssertEqual(models.count, 8)
+        XCTAssertEqual(models.count, 9)
         XCTAssertEqual(
             models[0],
             SelectableSpeechModel(

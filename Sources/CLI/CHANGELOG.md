@@ -94,6 +94,8 @@ by checking exit code first: `2` = misuse, `1` = runtime, `0` = success.
 
 ## [Unreleased]
 
+### Added
+
 - Added the optional **OpenRamble Voice v3** Parakeet build. `parakeet-model`
   accepts `openramble`; `transcribe` / `retranscribe --parakeet-model
   openramble`, and `models download|select|delete parakeet-openramble` address

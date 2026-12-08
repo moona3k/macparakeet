@@ -34,9 +34,14 @@ public enum OpenRambleModelStore {
         return values.isRegularFile == true && values.fileSize == modelBytes
     }
 
+    private static let installation = ModelInstallation { progress in
+        guard !OpenRambleModelStore.isInstalled else { return }
+        try await OpenRambleModelStore.install(progress: progress)
+    }
+
     public static func download(onProgress: (@Sendable (String) -> Void)? = nil) async throws {
         if !isInstalled {
-            try await OpenRambleInstallation.shared.install { fraction in
+            try await installation.install { fraction in
                 onProgress?("Preparing OpenRamble: \(Int(fraction * 100))%")
             }
         }
@@ -64,7 +69,9 @@ public enum OpenRambleModelStore {
         defer { try? FileManager.default.removeItem(at: temporary) }
         try validateHTTP(response)
         try Task.checkCancellation()
-        try installModel(at: temporary, to: directory)
+        try await Task.detached(priority: .utility) {
+            try installModel(at: temporary, to: directory)
+        }.value
         progress(1)
     }
 
@@ -107,44 +114,6 @@ public enum OpenRambleModelStore {
     private static func validateHTTP(_ response: URLResponse) throws {
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
             throw URLError(.badServerResponse)
-        }
-    }
-}
-
-/// Coalesces concurrent install attempts so selecting the model while it is
-/// already downloading cannot start a second 740 MB transfer.
-actor OpenRambleInstallation {
-    static let shared = OpenRambleInstallation()
-
-    private let operation: @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void
-    private var task: Task<Void, Error>?
-
-    init(
-        operation: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void = {
-            progress in
-            guard !OpenRambleModelStore.isInstalled else { return }
-            try await OpenRambleModelStore.install(progress: progress)
-        }
-    ) {
-        self.operation = operation
-    }
-
-    func install(progress: @escaping @Sendable (Double) -> Void) async throws {
-        if let task {
-            try await task.value
-            return
-        }
-        try Task.checkCancellation()
-        let task = Task {
-            try await operation(progress)
-        }
-        self.task = task
-        do {
-            try await task.value
-            self.task = nil
-        } catch {
-            self.task = nil
-            throw error
         }
     }
 }
