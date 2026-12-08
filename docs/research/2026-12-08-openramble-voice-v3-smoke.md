@@ -24,7 +24,7 @@ not a MacParakeet corpus result and not a claim about average quality.
 |---|---|---|
 | `en.wav` (clean English) | correct | correct |
 | `en_noisy.wav` | "…on the Mac." | "…on the map." (one word) |
-| `bilingual.wav` | English half transliterated into Cyrillic: "Хелло, это квик тест в оппонен рамбл войс модел ранены локально"; Russian half correct | Both halves correct: "Hello, this is a quick test of the Open Ramble voice model running locally on the Mac. Привет, это быстрый тест модели распознавания речи, работающий локально на Mace." |
+| `bilingual.wav` | English half transliterated into Cyrillic: "Хелло, это квик тест в оппонен рамбл войс модел ранены локально"; Russian half correct | English half stays Latin: "Hello, this is a quick test of the Open Ramble voice model running locally on the Mac." Russian half correct except "Mace" left in Latin: "Привет, это быстрый тест модели распознавания речи, работающий локально на Mace." |
 
 CLI wall time for the bilingual clip: Parakeet v3 ~1.4 s, already warm (model
 on disk and in page cache); OpenRamble ~13.6 s on its first, cold run (mmap of
@@ -37,7 +37,9 @@ times that include their own startup, so this is not a latency benchmark.
 The candidate is a Parakeet TDT 0.6B fine-tune explicitly trained for noisy
 rooms, background speakers, and bilingual speech. In the one clip where the
 default's language auto-detection visibly failed (English→Cyrillic), the
-candidate kept both languages intact. On the −15 dB noise clip the candidate
+candidate kept the English half in Latin script and produced Russian for the
+Russian half; its one slip was leaving the loanword "Mace" untransliterated
+inside the Cyrillic sentence. On the −15 dB noise clip the candidate
 was worse by one word ("map" for "Mac") while the default got the line right,
 and both were correct on clean English. That is one sample in each direction:
 a reminder that the preview is not a default replacement.

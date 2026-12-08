@@ -27,6 +27,7 @@ actor ModelInstallation {
         // A cancelled last waiter may still be unwinding network/compilation work.
         // Finish cleanup before another caller can start writing the same directory.
         while let current = installation, current.task.isCancelled {
+            try Task.checkCancellation()
             let result = await current.task.result
             finish(id: current.id, result: result)
         }
