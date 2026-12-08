@@ -250,6 +250,9 @@ public actor STTRuntime: STTRuntimeProtocol {
     /// time the `.unified` variant is used; sibling of the TDT
     /// `interactiveManager`/`backgroundManager` pair.
     private var parakeetUnifiedEngine: ParakeetUnifiedEngine?
+    /// Owns the transcribe.cpp GGUF runtime for the `.openRamble` variant.
+    /// Lazily created the first time that variant is used.
+    private var openRambleEngine: OpenRambleEngine?
     private var speechEngine: SpeechEnginePreference
     private var nemotronEngine: NemotronEngine?
     private var nemotronEngineLanguage: String?
@@ -632,6 +635,16 @@ public actor STTRuntime: STTRuntimeProtocol {
         job: STTJobKind,
         onProgress: (@Sendable (Int, Int) -> Void)?
     ) async throws -> STTResult {
+        // OpenRamble runs on transcribe.cpp, a separate runtime from both
+        // FluidAudio paths — delegate before touching the shared TDT managers.
+        if currentParakeetVariant.usesOpenRambleEngine {
+            return try await ensureOpenRambleEngine(includingCurrentJob: true).transcribe(
+                audioPath: audioPath,
+                job: job,
+                onProgress: onProgress
+            )
+        }
+
         // Parakeet Unified is a separate FluidAudio runtime — delegate before
         // touching the shared TDT `AsrManager` path.
         if currentParakeetVariant.usesUnifiedEngine {
@@ -1233,6 +1246,14 @@ public actor STTRuntime: STTRuntimeProtocol {
                 engineVariant: ParakeetModelVariant.unified.rawValue
             )
         }
+        if currentParakeetVariant.usesOpenRambleEngine {
+            return STTResult(
+                text: "",
+                words: [],
+                engine: .parakeet,
+                engineVariant: ParakeetModelVariant.openRamble.rawValue
+            )
+        }
 
         try await ensureInitialized()
 
@@ -1466,9 +1487,13 @@ public actor STTRuntime: STTRuntimeProtocol {
         case .cohere:
             return await cohereEngine?.isReady() ?? false
         case .parakeet(let variant):
-            // Parakeet engine: Unified reports through its own engine actor.
+            // Parakeet engine: Unified and OpenRamble report through their own
+            // engine actors.
             if variant.usesUnifiedEngine {
                 return await parakeetUnifiedEngine?.isReady() ?? false
+            }
+            if variant.usesOpenRambleEngine {
+                return await openRambleEngine?.isReady() ?? false
             }
 
             guard let interactiveManager, let backgroundManager else { return false }
@@ -1550,6 +1575,8 @@ public actor STTRuntime: STTRuntimeProtocol {
         }
         try? FileManager.default.removeItem(at: AppPaths.resolvedFluidAudioModelsDir(environment: environment)
             .appendingPathComponent("orukeet-coreml-43142dd1", isDirectory: true))
+        try? FileManager.default.removeItem(at: AppPaths.resolvedFluidAudioModelsDir(environment: environment)
+            .appendingPathComponent("openramble-voice-v3", isDirectory: true))
         ModelHub.clearAllCaches()
     }
 
@@ -1712,7 +1739,8 @@ public actor STTRuntime: STTRuntimeProtocol {
         )
 
         let parakeetRuntimeIsLoaded =
-            interactiveManager != nil || backgroundManager != nil || parakeetUnifiedEngine != nil
+            interactiveManager != nil || backgroundManager != nil
+            || parakeetUnifiedEngine != nil || openRambleEngine != nil
         guard speechEngine == .parakeet || parakeetRuntimeIsLoaded else {
             // Inactive engine: record the choice; it loads on the next Parakeet use.
             currentParakeetVariant = variant
@@ -1735,6 +1763,8 @@ public actor STTRuntime: STTRuntimeProtocol {
                 try await ParakeetUnifiedEngine.downloadModel(onProgress: onProgress)
             } else if variant == .orukeet {
                 try await OrukeetModelStore.download(onProgress: onProgress)
+            } else if variant.usesOpenRambleEngine {
+                try await OpenRambleModelStore.download(onProgress: onProgress)
             } else if let targetVersion = variant.asrModelVersion {
                 try await downloadParakeetModels(version: targetVersion, onProgress: onProgress)
             }
@@ -2191,6 +2221,8 @@ public actor STTRuntime: STTRuntimeProtocol {
         self.decoderLayerCount = nil
         let unifiedEngine = self.parakeetUnifiedEngine
         self.parakeetUnifiedEngine = nil
+        let openRambleEngine = self.openRambleEngine
+        self.openRambleEngine = nil
 
         // Detach every old runtime before the first suspension. Otherwise a
         // reentrant load can reuse old managers or have its new Unified engine
@@ -2201,6 +2233,7 @@ public actor STTRuntime: STTRuntimeProtocol {
             backgroundManager: backgroundManager
         )
         await unifiedEngine?.unload()
+        await openRambleEngine?.unload()
     }
 
     private func unloadWhisper() async {
@@ -2292,6 +2325,26 @@ public actor STTRuntime: STTRuntimeProtocol {
         return engine
     }
 
+    /// Mirrors `ensureParakeetUnifiedEngine` for the OpenRamble GGUF build.
+    private func ensureOpenRambleEngine(
+        includingCurrentJob: Bool = false
+    ) throws -> OpenRambleEngine {
+        if let openRambleEngine {
+            return openRambleEngine
+        }
+
+        guard speechEngineActivity.canConstruct(
+            .parakeet,
+            includingCurrentJob: includingCurrentJob
+        ) else {
+            throw STTError.engineBusy
+        }
+
+        let engine = OpenRambleEngine()
+        openRambleEngine = engine
+        return engine
+    }
+
     private func beginBackgroundWarmUp() -> UInt64 {
         backgroundWarmUpGeneration &+= 1
         return backgroundWarmUpGeneration
@@ -2340,6 +2393,10 @@ public actor STTRuntime: STTRuntimeProtocol {
         // for warm-up and readiness without ever loading the TDT models.
         if currentParakeetVariant.usesUnifiedEngine {
             try await ensureParakeetUnifiedEngine().prepare(onProgress: onProgress)
+            return
+        }
+        if currentParakeetVariant.usesOpenRambleEngine {
+            _ = try await ensureOpenRambleEngine().prepare(onProgress: onProgress)
             return
         }
 

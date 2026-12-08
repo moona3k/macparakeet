@@ -143,13 +143,18 @@ Parakeet remains the no-flag default for semver stability and ignores
 languages, v2 is the English timestamped build, Unified is readable English
 with word timestamps, and Orukeet is an optional multilingual preview that
 stays a Parakeet variant. Use
-`--parakeet-model app-default|v3|v2|unified|orukeet` for a single run, or
+`--parakeet-model app-default|v3|v2|unified|orukeet|openramble` for a single run, or
 `config set parakeet-model unified` / `models select parakeet-unified` to
 persist a build. Orukeet is explicit:
 `models download parakeet-orukeet`, then `config set parakeet-model orukeet`
 or `transcribe --parakeet-model orukeet`. It has no native streaming,
 tail-window preview, or recognition-time vocabulary boosting, and the default
-remains v3.
+remains v3. OpenRamble is the other opt-in preview: an English/European
+Parakeet TDT fine-tune run through transcribe.cpp. Download it with
+`models download parakeet-openramble`, then use `openramble` anywhere
+`--parakeet-model` is accepted. Batch transcription and word timestamps work;
+native streaming, tail-window preview, and recognition-time vocabulary
+boosting are disabled. The default remains v3.
 Use `--engine app-default` when you want the CLI to follow the GUI's saved
 speech engine, Parakeet model, and Nemotron/Cohere/Whisper language defaults.
 Nemotron is an opt-in Beta engine with two builds: the multilingual build
@@ -350,6 +355,8 @@ swift run macparakeet-cli models select parakeet-v3
 swift run macparakeet-cli models select parakeet-v2
 swift run macparakeet-cli models download parakeet-orukeet
 swift run macparakeet-cli models select parakeet-orukeet
+swift run macparakeet-cli models download parakeet-openramble
+swift run macparakeet-cli models select parakeet-openramble
 swift run macparakeet-cli models download parakeet-v2
 swift run macparakeet-cli models download nemotron-multilingual-1120ms
 swift run macparakeet-cli models select nemotron-multilingual-1120ms
@@ -362,8 +369,9 @@ swift run macparakeet-cli models select whisper-large-v3-v20240930-turbo-632MB
 
 `models list` reports the selectable speech models MacParakeet exposes today:
 Parakeet v3, Parakeet v2, Parakeet Unified, the optional Orukeet preview
-(`parakeet-orukeet`), the two Nemotron Beta builds (multilingual and
-English-only), Cohere Transcribe, and the configured WhisperKit variant.
+(`parakeet-orukeet`), the optional OpenRamble preview (`parakeet-openramble`),
+the two Nemotron Beta builds (multilingual and English-only), Cohere
+Transcribe, and the configured WhisperKit variant.
 `models select` writes
 the same shared default used by the GUI and `transcribe --engine app-default`;
 Nemotron, Cohere, and Whisper selection require the local model to be downloaded first.
@@ -545,6 +553,7 @@ swift run macparakeet-cli models status
 swift run macparakeet-cli models download parakeet-v3
 swift run macparakeet-cli models download parakeet-v2
 swift run macparakeet-cli models download parakeet-orukeet
+swift run macparakeet-cli models download parakeet-openramble
 swift run macparakeet-cli models download nemotron-multilingual-1120ms
 swift run macparakeet-cli models download cohere-transcribe
 swift run macparakeet-cli models download whisper-large-v3-v20240930-turbo-632MB

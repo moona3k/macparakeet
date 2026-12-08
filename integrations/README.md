@@ -302,7 +302,11 @@ an optional Parakeet preview, not a separate engine. Download it with
 `models download parakeet-orukeet`, then use `models select parakeet-orukeet`
 or `transcribe --parakeet-model orukeet`. The default stays v3, and results
 from that build report `engineVariant` `orukeet`. It has no native streaming,
-tail-window preview, or recognition-time vocabulary boosting. Use Nemotron
+tail-window preview, or recognition-time vocabulary boosting. OpenRamble v3 is
+another optional Parakeet preview for noisy rooms: download
+`parakeet-openramble`, then `models select parakeet-openramble` or
+`transcribe --parakeet-model openramble`; results report `engineVariant`
+`openramble`, with word timestamps but no live preview or custom vocabulary. Use Nemotron
 Beta when streaming preview matters, Whisper for broad-language
 files/media/retranscription, and Cohere only for local batch plain text with an
 explicit language.

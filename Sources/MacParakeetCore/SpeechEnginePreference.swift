@@ -478,6 +478,10 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
     case v2
     /// Optional Oruk adaptation, loaded explicitly from its own pinned Core ML archive.
     case orukeet
+    /// OpenRamble Voice v3: a Parakeet TDT 0.6B fine-tune for noisy rooms and
+    /// background speakers. GGUF, loaded through transcribe.cpp (Metal), not
+    /// FluidAudio Core ML.
+    case openRamble = "openramble"
     /// NVIDIA Parakeet Unified EN 0.6B (`parakeet-unified-en-0.6b`). English-only
     /// Unified-FastConformer-RNNT — a *different* FluidAudio runtime from the TDT
     /// v2/v3 builds (its own preprocessor/encoder/decoder chain, no
@@ -493,6 +497,7 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
         case .v2: "English only"
         case .unified: "English (Unified)"
         case .orukeet: "Orukeet (preview)"
+        case .openRamble: "OpenRamble v3 (preview)"
         }
     }
 
@@ -503,6 +508,7 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
         case .v2: "Parakeet TDT 0.6B v2"
         case .unified: "Parakeet Unified 0.6B"
         case .orukeet: "Orukeet"
+        case .openRamble: "OpenRamble Voice v3"
         }
     }
 
@@ -517,6 +523,8 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
             "Readable English with live preview. Includes word timestamps for exports."
         case .orukeet:
             "Oruk's Parakeet v3 adaptation for 25 languages. Local Core ML preview, licensed CC BY-SA 4.0."
+        case .openRamble:
+            "Parakeet TDT fine-tuned for noisy rooms and background speakers. 25 languages, local GGUF preview, CC BY 4.0."
         }
     }
 
@@ -529,16 +537,21 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
         case .v3, .v2: "~465 MB"
         case .unified: "~565 MB"
         case .orukeet: "445 MiB"
+        case .openRamble: "~740 MB"
         }
     }
 
     public var isEnglishOnly: Bool { self == .v2 || self == .unified }
 
     /// Whether this variant is served by ``ParakeetUnifiedEngine`` (its own
-    /// FluidAudio runtime) rather than the shared TDT `AsrManager`. The STT
-    /// runtime branches on this before touching the `AsrModelVersion`-keyed
-    /// path; it is the single predicate every TDT-only site guards on.
+    /// FluidAudio runtime) rather than the shared TDT `AsrManager`. TDT-only
+    /// sites guard on `asrModelVersion == nil`, which covers both this and
+    /// ``usesOpenRambleEngine``.
     public var usesUnifiedEngine: Bool { self == .unified }
+
+    /// Whether this variant is served by ``OpenRambleEngine`` (transcribe.cpp
+    /// GGUF runtime) rather than the shared TDT `AsrManager` or Unified engine.
+    public var usesOpenRambleEngine: Bool { self == .openRamble }
 
     public var alternative: ParakeetModelVariant {
         switch self {
@@ -546,6 +559,7 @@ public enum ParakeetModelVariant: String, CaseIterable, Codable, Sendable {
         case .v2: .v3
         case .unified: .v2
         case .orukeet: .v3
+        case .openRamble: .v3
         }
     }
 }

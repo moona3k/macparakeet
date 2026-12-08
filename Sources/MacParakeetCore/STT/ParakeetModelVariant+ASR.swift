@@ -5,8 +5,9 @@ import FluidAudio
 /// layer so `SpeechEnginePreference.swift` never has to import CoreML/FluidAudio.
 extension ParakeetModelVariant {
     /// The FluidAudio TDT `AsrModelVersion` this variant loads, or `nil` for
-    /// ``unified`` and ``orukeet``. Orukeet explicitly assembles local models;
-    /// it must not select NVIDIA's stock v3 download. Parakeet Unified is a separate FluidAudio runtime with no
+    /// ``unified``, ``orukeet``, and ``openRamble``. Orukeet explicitly
+    /// assembles local models and OpenRamble runs on transcribe.cpp; neither
+    /// may select NVIDIA's stock v3 download. Parakeet Unified is a separate FluidAudio runtime with no
     /// `AsrModelVersion` (see ``usesUnifiedEngine``). Returning an optional
     /// makes the compiler flag every `AsrManager`-keyed site that must special-
     /// case the unified build instead of silently mishandling it.
@@ -14,7 +15,7 @@ extension ParakeetModelVariant {
         switch self {
         case .v3: .v3
         case .v2: .v2
-        case .unified, .orukeet: nil
+        case .unified, .orukeet, .openRamble: nil
         }
     }
 

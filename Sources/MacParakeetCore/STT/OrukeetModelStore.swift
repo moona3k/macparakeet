@@ -44,9 +44,14 @@ public enum OrukeetModelStore {
         let archives: [String: Archive]
     }
 
+    private static let installation = ModelInstallation { progress in
+        guard !OrukeetModelStore.isInstalled else { return }
+        try await OrukeetModelStore.install(progress: progress)
+    }
+
     public static func download(onProgress: (@Sendable (String) -> Void)? = nil) async throws {
         if !isInstalled {
-            try await OrukeetInstallation.shared.install { fraction in
+            try await installation.install { fraction in
                 onProgress?("Preparing Orukeet: \(Int(fraction * 100))%")
             }
         }
@@ -60,7 +65,7 @@ public enum OrukeetModelStore {
 
     static func prepare(progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> AsrModels {
         if !isInstalled {
-            try await OrukeetInstallation.shared.install(progress: progress)
+            try await installation.install(progress: progress)
         }
         try Task.checkCancellation()
         progress(0.98)
@@ -107,7 +112,8 @@ public enum OrukeetModelStore {
         try Task.checkCancellation()
         guard expectedBytes > 0 else { throw CocoaError(.fileReadCorruptFile) }
         progress(0)
-        let transfer = DownloadTransfer(expectedBytes: expectedBytes, progress: progress)
+        let transfer = ModelDownloadTransfer(
+            expectedBytes: expectedBytes, progressScale: 0.9, progress: progress)
         let (temporary, response) = try await transfer.download(from: url)
         do {
             try validateHTTP(response)
@@ -116,81 +122,6 @@ public enum OrukeetModelStore {
         } catch {
             try? FileManager.default.removeItem(at: temporary)
             throw error
-        }
-    }
-
-    // The async URLSession convenience does not forward download progress on macOS.
-    private final class DownloadTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-        private let expectedBytes: Int
-        private let progress: @Sendable (Double) -> Void
-        private let lock = NSLock()
-        private var task: URLSessionDownloadTask?
-        private var cancelled = false
-        private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
-        // Both delegate callbacks run on URLSession's serial delegate queue.
-        private var result: Result<(URL, URLResponse), Error>?
-
-        init(expectedBytes: Int, progress: @escaping @Sendable (Double) -> Void) {
-            self.expectedBytes = expectedBytes
-            self.progress = progress
-        }
-
-        func download(from url: URL) async throws -> (URL, URLResponse) {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    lock.withLock {
-                        guard !cancelled else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        self.continuation = continuation
-                        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-                        let task = session.downloadTask(with: url)
-                        self.task = task
-                        task.resume()
-                    }
-                }
-            } onCancel: {
-                self.lock.withLock {
-                    self.cancelled = true
-                    self.task?.cancel()
-                }
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession, downloadTask: URLSessionDownloadTask,
-            didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-            totalBytesExpectedToWrite: Int64
-        ) {
-            // The pinned manifest supplies a length even when an HF redirect does not.
-            progress(min(0.9, max(0, Double(totalBytesWritten) / Double(expectedBytes) * 0.9)))
-        }
-
-        func urlSession(
-            _ session: URLSession, downloadTask: URLSessionDownloadTask,
-            didFinishDownloadingTo location: URL
-        ) {
-            result = Result {
-                guard let response = downloadTask.response else { throw URLError(.badServerResponse) }
-                let retained = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("OrukeetDownload-\(UUID().uuidString)")
-                try FileManager.default.moveItem(at: location, to: retained)
-                return (retained, response)
-            }
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            if let error {
-                if case .success(let (url, _)) = result { try? FileManager.default.removeItem(at: url) }
-                result = .failure(error)
-            }
-            let completion = lock.withLock {
-                defer { continuation = nil; self.task = nil }
-                return continuation
-            }
-            completion?.resume(with: result ?? .failure(URLError(.badServerResponse)))
-            session.finishTasksAndInvalidate()
         }
     }
 
@@ -287,93 +218,5 @@ public enum OrukeetModelStore {
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
-    }
-}
-
-/// Coalesce model preparation so selecting a model during a download cannot start
-/// another transfer or replace a directory while the first install is compiling.
-actor OrukeetInstallation {
-    static let shared = OrukeetInstallation()
-
-    private struct Waiter {
-        let continuation: CheckedContinuation<Void, Error>
-        let progress: @Sendable (Double) -> Void
-    }
-    private struct Installation {
-        let id: UUID
-        let task: Task<Void, Error>
-        var waiters: [UUID: Waiter]
-        var progress: Double = 0
-    }
-
-    private var installation: Installation?
-    private let operation: @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void
-
-    init(
-        operation: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void = { progress in
-            guard !OrukeetModelStore.isInstalled else { return }
-            try await OrukeetModelStore.install(progress: progress)
-        }
-    ) {
-        self.operation = operation
-    }
-
-    func install(progress: @escaping @Sendable (Double) -> Void) async throws {
-        // A cancelled last waiter may still be unwinding network/compilation work.
-        // Finish cleanup before another caller can start writing the same directory.
-        while let current = installation, current.task.isCancelled {
-            let result = await current.task.result
-            finish(id: current.id, result: result)
-        }
-        try Task.checkCancellation()
-        let waiterID = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                guard !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                let waiter = Waiter(continuation: continuation, progress: progress)
-                if installation != nil {
-                    installation?.waiters[waiterID] = waiter
-                    progress(installation?.progress ?? 0)
-                    return
-                }
-                let id = UUID()
-                let task = Task {
-                    try await operation { fraction in
-                        Task { await self.reportProgress(fraction, id: id) }
-                    }
-                }
-                installation = Installation(id: id, task: task, waiters: [waiterID: waiter])
-                progress(0)
-                Task {
-                    let result = await task.result
-                    finish(id: id, result: result)
-                }
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter(id: waiterID) }
-        }
-        try Task.checkCancellation()
-    }
-
-    private func reportProgress(_ fraction: Double, id: UUID) {
-        guard var current = installation, current.id == id else { return }
-        current.progress = min(1, max(current.progress, fraction))
-        installation = current
-        for waiter in current.waiters.values { waiter.progress(current.progress) }
-    }
-
-    private func cancelWaiter(id: UUID) {
-        guard let waiter = installation?.waiters.removeValue(forKey: id) else { return }
-        waiter.continuation.resume(throwing: CancellationError())
-        if let current = installation, current.waiters.isEmpty { current.task.cancel() }
-    }
-
-    private func finish(id: UUID, result: Result<Void, Error>) {
-        guard let current = installation, current.id == id else { return }
-        installation = nil
-        for waiter in current.waiters.values { waiter.continuation.resume(with: result) }
     }
 }

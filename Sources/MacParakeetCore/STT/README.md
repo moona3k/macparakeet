@@ -8,7 +8,8 @@
 > engine with two builds — multilingual (Nemotron 3.5, default) and an
 > English-only streaming build (Nemotron Speech Streaming EN 0.6B);
 > WhisperKit is optional for broad language coverage; Cohere Transcribe is an
-> opt-in batch-only accuracy engine.
+> opt-in batch-only accuracy engine; OpenRamble Voice v3 is an opt-in Parakeet
+> GGUF build for noisy rooms, served by transcribe.cpp.
 
 ## Entry point
 
@@ -294,6 +295,22 @@ real events into the controller's input shape.
   /path/to/japanese.m4a` and
   `swift run macparakeet-cli transcribe --engine whisper --language ja
   /path/to/japanese.m4a`, then confirm the requested engine is used.
+
+## Optional OpenRamble v3 preview
+
+`ParakeetModelVariant.openRamble` runs OpenRamble Voice v3, a Parakeet TDT 0.6B
+fine-tune for noisy rooms and background speakers, through transcribe.cpp on
+Metal. It is a separate runtime from FluidAudio (`OpenRambleEngine` +
+`OpenRambleModel`), so it is routed like `.unified`: before `ensureInitialized`
+touches the TDT `AsrManager` pair. Batch transcription, file/media work, and
+meeting finalize use it; tail preview, native live dictation, and custom
+vocabulary are off. Word timings come from transcribe.cpp token rows.
+
+`OpenRambleModelStore` downloads the pinned Q8_0 GGUF from
+[mikwiseman/openramble-voice-v3-gguf](https://huggingface.co/mikwiseman/openramble-voice-v3-gguf)
+at revision `23ce47a5671552e4118d420b5022a1910f1b9d63`, verifies size and
+SHA-256, and installs it under the FluidAudio model cache. Weights are CC BY 4.0
+and are not bundled.
 
 ## Optional Orukeet preview
 
