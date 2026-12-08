@@ -94,6 +94,15 @@ by checking exit code first: `2` = misuse, `1` = runtime, `0` = success.
 
 ## [Unreleased]
 
+- Added the optional **OpenRamble Voice v3** Parakeet build. `parakeet-model`
+  accepts `openramble`; `transcribe` / `retranscribe --parakeet-model
+  openramble`, and `models download|select|delete parakeet-openramble` address
+  its independent GGUF cache. `models list` may include the additive
+  `parakeet-openramble` entry (engine `parakeet`, variant `openramble`). The
+  default remains `v3`. Transcription results report `engineVariant`
+  `openramble`. It has no native streaming, tail-window preview, or custom
+  vocabulary; word timestamps are preserved.
+
 ## [5.2.0] — 2026-11-01 (prepared for the next MacParakeet release)
 
 This version is prepared in source; publication of the app and standalone CLI

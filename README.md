@@ -241,7 +241,7 @@ macparakeet-cli meetings artifact <meeting-id> --json
 macparakeet-cli meetings export <meeting-id> --stdout --format json
 ```
 
-Use `--format transcript` for transcript-only stdout in shell pipelines. Add `--no-history` when you want a one-off transcription without saving a completed row to MacParakeet history. Multiple inputs or `--output-dir` write one transcript file per input. `models list` and `models select` inspect or update the shared speech default used by the app and `--engine app-default`; Parakeet rows are `parakeet-v3`, `parakeet-v2`, and `parakeet-unified`, Nemotron rows are `nemotron-multilingual-1120ms` and `nemotron-english-1120ms`, Cohere is `cohere-transcribe`, and Whisper rows use the configured `whisper-*` model id. The Nemotron, Cohere, and Whisper CLI commands above require their local models to be downloaded first. When developing from source, prefix the same commands with `swift run`.
+Use `--format transcript` for transcript-only stdout in shell pipelines. Add `--no-history` when you want a one-off transcription without saving a completed row to MacParakeet history. Multiple inputs or `--output-dir` write one transcript file per input. `models list` and `models select` inspect or update the shared speech default used by the app and `--engine app-default`; Parakeet rows are `parakeet-v3`, `parakeet-v2`, `parakeet-unified`, `parakeet-orukeet`, and `parakeet-openramble`, Nemotron rows are `nemotron-multilingual-1120ms` and `nemotron-english-1120ms`, Cohere is `cohere-transcribe`, and Whisper rows use the configured `whisper-*` model id. The Nemotron, Cohere, and Whisper CLI commands above require their local models to be downloaded first. When developing from source, prefix the same commands with `swift run`.
 
 ## Tech stack
 
@@ -331,3 +331,9 @@ GPL-3.0. Free software. [Full license](LICENSE).
 Settings → Speech Engines offers **Orukeet (preview)** among the Parakeet variants. This local adaptation of Parakeet v3 supports 25 languages and leaves the default model unchanged. The 445 MiB download comes directly from [Hugging Face](https://huggingface.co/oruk/orukeet), is verified against a pinned integrity manifest and SHA-256, and is compiled for your Mac. Cached transcription needs no network connection. Weights are licensed [CC BY-SA 4.0](https://huggingface.co/oruk/orukeet/blob/main/LICENSE). Preview quality should be evaluated on your own recordings.
 
 The CLI can download it with `macparakeet-cli models download parakeet-orukeet`, then use it for one recording with `macparakeet-cli transcribe --parakeet-model orukeet recording.wav`. Native streaming, tail-window dictation preview, and recognition-time vocabulary boosting are disabled for this preview.
+
+### Optional OpenRamble v3 GGUF preview
+
+Settings → Speech Engines offers **OpenRamble v3 (preview)** among the Parakeet variants. It is a Parakeet TDT 0.6B fine-tune for noisy rooms and background speakers, supporting 25 European languages and leaving the default model unchanged. The 740 MB Q8_0 GGUF downloads directly from [Hugging Face](https://huggingface.co/mikwiseman/openramble-voice-v3-gguf), is verified against a pinned revision and SHA-256, and runs locally through `transcribe.cpp` on Metal. Native streaming, tail-window dictation preview, and custom vocabulary are disabled; batch transcription and word timestamps work. Weights are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Preview quality should be evaluated on your own recordings.
+
+The CLI can download it with `macparakeet-cli models download parakeet-openramble`, then use it for one recording with `macparakeet-cli transcribe --parakeet-model openramble recording.wav`.

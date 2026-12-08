@@ -12,6 +12,13 @@ final class ModelLifecycleCommandTests: XCTestCase {
         XCTAssertEqual(TranscribeCommand.resolveParakeetModelVariant(.orukeet, storedVariant: .v2), .orukeet)
     }
 
+    func testOpenRambleSelectorsResolveWithoutStockVersionFallback() throws {
+        XCTAssertEqual(parakeetDownloadVariant(from: "parakeet-openramble"), .openRamble)
+        XCTAssertEqual(parakeetDownloadVariant(from: "parakeet:open-ramble"), .openRamble)
+        XCTAssertEqual(try ConfigCommand.parseParakeetModelVariant("openramble"), .openRamble)
+        XCTAssertEqual(TranscribeCommand.resolveParakeetModelVariant(.openramble, storedVariant: .v2), .openRamble)
+    }
+
     func testValidatedAttemptsRejectsZero() {
         XCTAssertThrowsError(try validatedAttempts(0)) { error in
             XCTAssertTrue(error is ValidationError)
@@ -174,6 +181,18 @@ final class ModelLifecycleCommandTests: XCTestCase {
         XCTAssertEqual(
             models[3],
             SelectableSpeechModel(
+                id: "parakeet-openramble",
+                name: "OpenRamble v3 (preview)",
+                engine: "parakeet",
+                variant: "openramble",
+                size: "~740 MB",
+                installed: false,
+                selected: false,
+                language: nil
+            ))
+        XCTAssertEqual(
+            models[4],
+            SelectableSpeechModel(
                 id: "parakeet-unified",
                 name: "Parakeet Unified 0.6B (English (Unified))",
                 engine: "parakeet",
@@ -184,7 +203,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 language: "en"
             ))
         XCTAssertEqual(
-            models[4],
+            models[5],
             SelectableSpeechModel(
                 id: "nemotron-multilingual-1120ms",
                 name: "Nemotron 3.5 ASR Streaming 0.6B (Multilingual Beta)",
@@ -196,7 +215,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 language: "auto"
             ))
         XCTAssertEqual(
-            models[5],
+            models[6],
             SelectableSpeechModel(
                 id: "nemotron-english-1120ms",
                 name: "Nemotron Speech Streaming EN 0.6B (English Beta)",
@@ -208,7 +227,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 language: "en"
             ))
         XCTAssertEqual(
-            models[6],
+            models[7],
             SelectableSpeechModel(
                 id: "cohere-transcribe",
                 name: "Cohere Transcribe",
@@ -220,7 +239,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 language: "en"
             ))
         XCTAssertEqual(
-            models[7],
+            models[8],
             SelectableSpeechModel(
                 id: "whisper-large-v3-v20240930-turbo-632MB",
                 name: "Whisper Large v3 Turbo",
@@ -244,7 +263,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
         for variant in ParakeetModelVariant.allCases {
             let lifecycle = SpeechEngineCapabilityRegistry.capabilities(for: .parakeet(variant)).modelLifecycle
             let model = try XCTUnwrap(modelsByID[parakeetModelID(for: variant)])
-            XCTAssertEqual(model.name, variant == .orukeet ? variant.displayName : "\(lifecycle.modelName) (\(variant.displayName))")
+            XCTAssertEqual(model.name, parakeetDisplayName(for: variant, lifecycle: lifecycle))
             XCTAssertEqual(model.variant, lifecycle.variantID)
             XCTAssertEqual(model.size, lifecycle.approximateDownloadSize)
         }

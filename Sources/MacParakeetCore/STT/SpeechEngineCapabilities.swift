@@ -276,10 +276,12 @@ public enum SpeechEngineCapabilityRegistry {
             SpeechEngineCapabilities(
                 key: .parakeet(variant),
                 supportsNativeLiveDictation: variant.usesUnifiedEngine,
-                supportsTailPreview: !variant.usesUnifiedEngine && variant != .orukeet,
+                supportsTailPreview: !variant.usesUnifiedEngine
+                    && variant != .orukeet && !variant.usesOpenRambleEngine,
                 providesWordTimestamps: true,
                 supportedLanguages: variant.isEnglishOnly ? .fixed("en") : .automatic(),
-                supportsCustomVocabulary: !variant.usesUnifiedEngine && variant != .orukeet,
+                supportsCustomVocabulary: !variant.usesUnifiedEngine
+                    && variant != .orukeet && !variant.usesOpenRambleEngine,
                 modelLifecycle: SpeechEngineModelLifecycle(
                     modelName: variant.modelName,
                     variantID: variant.rawValue,

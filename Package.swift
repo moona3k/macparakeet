@@ -22,6 +22,12 @@ let streamingMarkdownPackageDependencies: [Package.Dependency] = skipStreamingMa
     )
 ]
 
+// transcribe.cpp is the GGUF runtime for the optional OpenRamble Voice v3
+// Parakeet TDT build. Its SwiftPM mirror is not published yet, so consume the
+// release xcframework directly: pinned tag, checksum verified by SwiftPM.
+let transcribeCppVersion = "0.6.0"
+let transcribeCppChecksum = "f28118bb9223a5165319fff039af5ba0c8d645b55840ea9644c7d9ca88363ccd"
+
 let packageDependencies: [Package.Dependency] = [
     // GRDB for SQLite (dictation history + transcription records)
     .package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0"),
@@ -62,7 +68,8 @@ let coreDependencies: [Target.Dependency] = [
     .product(name: "GRDB", package: "GRDB.swift"),
     .product(name: "FluidAudio", package: "FluidAudio"),
     .product(name: "yyjson", package: "yyjson"),
-    "MacParakeetObjCShims"
+    "MacParakeetObjCShims",
+    "CTranscribe"
 ] + (skipWhisperKit ? [] : [
     .product(name: "WhisperKit", package: "argmax-oss-swift")
 ])
@@ -126,6 +133,13 @@ let package = Package(
     ],
     dependencies: packageDependencies,
     targets: [
+        // Prebuilt C/C++/Metal runtime for GGUF speech models.
+        .binaryTarget(
+            name: "CTranscribe",
+            url:
+                "https://github.com/handy-computer/transcribe.cpp/releases/download/v\(transcribeCppVersion)/TranscribeCpp.xcframework.zip",
+            checksum: transcribeCppChecksum
+        ),
         // Local quality harness; never linked into or bundled with the app.
         .executableTarget(
             name: "DiarizationBenchmark",

@@ -143,7 +143,7 @@ Parakeet remains the no-flag default for semver stability and ignores
 languages, v2 is the English timestamped build, Unified is readable English
 with word timestamps, and Orukeet is an optional multilingual preview that
 stays a Parakeet variant. Use
-`--parakeet-model app-default|v3|v2|unified|orukeet` for a single run, or
+`--parakeet-model app-default|v3|v2|unified|orukeet|openramble` for a single run, or
 `config set parakeet-model unified` / `models select parakeet-unified` to
 persist a build. Orukeet is explicit:
 `models download parakeet-orukeet`, then `config set parakeet-model orukeet`

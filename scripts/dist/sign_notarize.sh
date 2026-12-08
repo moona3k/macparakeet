@@ -191,6 +191,15 @@ if [[ -d "$SPARKLE_FW" ]]; then
   codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$SPARKLE_FW"
 fi
 
+# Sign any other embedded SwiftPM binaryTarget framework (e.g. transcribe.cpp).
+while IFS= read -r -d '' fw; do
+  [[ "$(basename "$fw")" == "Sparkle.framework" ]] && continue
+  echo "Signing bundled framework: $(basename "$fw")"
+  codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$fw"
+done < <(
+  find "$APP_PATH/Contents/Frameworks" -maxdepth 1 -type d -name "*.framework" -print0 2>/dev/null || true
+)
+
 # Sign optional model-backed meeting echo-suppression dylibs.
 while IFS= read -r -d '' dylib; do
   echo "Signing bundled dylib: $dylib"

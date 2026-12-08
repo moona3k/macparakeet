@@ -23,12 +23,29 @@ if [[ ! -x "$CLI_BINARY" ]]; then
   exit 1
 fi
 
+# SwiftPM dynamic binaryTarget frameworks live next to the product. They are not
+# inside the executable, so the archive must carry them and add an rpath that
+# resolves relative to the relocated CLI.
+CLI_BIN_DIR="$(dirname "$CLI_BINARY")"
+PACKAGE_FRAMEWORK_DIR="$CLI_BIN_DIR/PackageFrameworks"
+[[ -d "$PACKAGE_FRAMEWORK_DIR" ]] || PACKAGE_FRAMEWORK_DIR="$CLI_BIN_DIR"
+
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 PACKAGE="$STAGING/macparakeet-cli"
 LIBEXEC="$PACKAGE/libexec/macparakeet-cli"
 mkdir -p "$LIBEXEC" "$OUT_DIR"
 install -m 0755 "$CLI_BINARY" "$PACKAGE/macparakeet-cli"
+if [[ -d "$PACKAGE_FRAMEWORK_DIR" ]]; then
+  for fw in "$PACKAGE_FRAMEWORK_DIR"/*.framework; do
+    [[ -d "$fw" ]] || continue
+    mkdir -p "$LIBEXEC/Frameworks"
+    cp -RH "$fw" "$LIBEXEC/Frameworks/"
+  done
+  if ! otool -l "$PACKAGE/macparakeet-cli" 2>/dev/null | grep -q '@executable_path/libexec/Frameworks'; then
+    install_name_tool -add_rpath '@executable_path/libexec/Frameworks' "$PACKAGE/macparakeet-cli"
+  fi
+fi
 "$ROOT_DIR/scripts/build_ask_helper.sh" "$LIBEXEC/AskAgentHelper"
 
 if [[ -n "${NODE_BINARY:-}" ]]; then
