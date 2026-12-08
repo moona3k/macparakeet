@@ -281,6 +281,113 @@ final class MeetingRecordingOutputTests: XCTestCase {
         XCTAssertEqual(echo.renderDurationMs, 123)
         XCTAssertEqual(echo.delayEstimateMs, 42)
         XCTAssertEqual(try XCTUnwrap(echo.probeBestCorrelation), 0.41, accuracy: 0.0001)
+        XCTAssertEqual(echo.rendererRevision, MeetingCleanedMicRenderer.currentRevision)
+    }
+
+    func testArchivedCleanedMicWithoutRevisionIsStale() throws {
+        let (dir, output) = try makeArchivedCleanedOutput(revision: nil)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertTrue(output.hasStaleCleanedMicrophone())
+    }
+
+    func testArchivedCleanedMicFromOlderRevisionIsStale() throws {
+        let (dir, output) = try makeArchivedCleanedOutput(
+            revision: MeetingCleanedMicRenderer.currentRevision - 1)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertTrue(output.hasStaleCleanedMicrophone())
+    }
+
+    func testArchivedCleanedMicFromCurrentRevisionIsFresh() throws {
+        let (dir, output) = try makeArchivedCleanedOutput(
+            revision: MeetingCleanedMicRenderer.currentRevision)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertFalse(output.hasStaleCleanedMicrophone())
+    }
+
+    func testMeetingWithoutCleanedMicIsNeverStale() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rawURL = dir.appendingPathComponent("microphone-raw.m4a")
+        try Data([0x00]).write(to: rawURL)
+        try MeetingRecordingMetadataStore.save(
+            MeetingRecordingMetadata(sourceAlignment: dualSourceAlignment()),
+            folderURL: dir
+        )
+        let output = makeOutput(
+            folderURL: dir, microphoneAudioURL: rawURL, cleanedMicrophoneAudioURL: nil)
+
+        XCTAssertFalse(output.hasStaleCleanedMicrophone())
+    }
+
+    func testFreshlyRecordedMeetingIsNeverStale() throws {
+        let (dir, archived) = try makeArchivedCleanedOutput(revision: nil)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let refreshed = archived.schedulingCleanedMicrophoneRefresh(
+            conditionerFactory: { PassthroughMicConditioner() },
+            policy: .init(floorSeconds: 1, durationMultiplier: 0, capSeconds: 1)
+        )
+
+        XCTAssertFalse(refreshed.hasStaleCleanedMicrophone())
+    }
+
+    func testRefreshKeepsRetainedArtifactWhenRenderedCandidateIsInvalid() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outputURL = dir.appendingPathComponent("microphone-cleaned.m4a")
+        let candidateURL = dir.appendingPathComponent(".microphone-cleaned-candidate.tmp.m4a")
+        try writeM4A(to: outputURL)
+        let retained = try Data(contentsOf: outputURL)
+        try Data("not an m4a".utf8).write(to: candidateURL)
+        let task = Task<MeetingCleanedMicrophoneRenderCompletion, Never> {
+            .rendered(candidateURL, summary: nil)
+        }
+        let readiness = MeetingCleanedMicrophoneReadiness.scheduled(
+            outputURL: outputURL,
+            task: task,
+            candidateOutputURL: candidateURL,
+            preservesExistingOutput: true
+        )
+
+        let completion = try await readiness.awaitCompletion(timeoutSeconds: 5)
+
+        XCTAssertEqual(completion, .fallback(.rawInvalidArtifact))
+        XCTAssertEqual(try Data(contentsOf: outputURL), retained)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: candidateURL.path))
+    }
+
+    func testRevisionRoundTripsAndLegacyMetadataDecodesWithoutIt() throws {
+        let encoded = try JSONEncoder().encode(
+            MeetingEchoSuppressionMetadata(reasonCode: .cleanedUsed, rendererRevision: 3))
+        XCTAssertEqual(
+            try JSONDecoder().decode(MeetingEchoSuppressionMetadata.self, from: encoded).rendererRevision, 3)
+
+        let legacy = Data(#"{"reasonCode":"cleanedUsed","modelVersion":"m"}"#.utf8)
+        XCTAssertNil(
+            try JSONDecoder().decode(MeetingEchoSuppressionMetadata.self, from: legacy).rendererRevision)
+    }
+
+    private func makeArchivedCleanedOutput(revision: Int?) throws -> (URL, MeetingRecordingOutput) {
+        let dir = try makeTempDir()
+        let rawURL = dir.appendingPathComponent("microphone-raw.m4a")
+        let cleanedURL = dir.appendingPathComponent("microphone-cleaned.m4a")
+        try Data([0x00]).write(to: rawURL)
+        try writeM4A(to: cleanedURL)
+        try MeetingRecordingMetadataStore.save(
+            MeetingRecordingMetadata(
+                sourceAlignment: dualSourceAlignment(),
+                echoSuppression: MeetingEchoSuppressionMetadata(
+                    reasonCode: .cleanedUsed, rendererRevision: revision)
+            ),
+            folderURL: dir
+        )
+        return (
+            dir,
+            makeOutput(
+                folderURL: dir, microphoneAudioURL: rawURL, cleanedMicrophoneAudioURL: cleanedURL)
+        )
     }
 
     func testResolvedSourcePreservesArchivedCleanedRenderMetadata() async throws {
@@ -335,7 +442,8 @@ final class MeetingRecordingOutputTests: XCTestCase {
                     modelVersion: "localvqe-v1.4-aec-200K-f32.gguf",
                     renderDurationMs: 234,
                     delayEstimateMs: 18,
-                    probeBestCorrelation: 0.52
+                    probeBestCorrelation: 0.52,
+                    rendererRevision: MeetingCleanedMicRenderer.currentRevision
                 )
             ),
             folderURL: dir
@@ -349,8 +457,10 @@ final class MeetingRecordingOutputTests: XCTestCase {
         let decision = try await output.resolvedMicrophoneTranscriptionSource()
 
         XCTAssertEqual(decision.reason, .rawInvalidArtifact)
+        XCTAssertTrue(output.hasStaleCleanedMicrophone())
         let echo = try XCTUnwrap(MeetingRecordingMetadataStore.load(from: dir).echoSuppression)
         XCTAssertEqual(echo.reasonCode, .rawInvalidArtifact)
+        XCTAssertNil(echo.rendererRevision)
         XCTAssertEqual(echo.modelVersion, "localvqe-v1.4-aec-200K-f32.gguf")
         XCTAssertEqual(echo.renderDurationMs, 234)
         XCTAssertEqual(echo.delayEstimateMs, 18)
@@ -400,6 +510,7 @@ final class MeetingRecordingOutputTests: XCTestCase {
         let metadata = try MeetingRecordingMetadataStore.load(from: dir)
         let echo = try XCTUnwrap(metadata.echoSuppression)
         XCTAssertEqual(echo.reasonCode, .skippedNoEchoPath)
+        XCTAssertNil(echo.rendererRevision)
         XCTAssertNil(echo.modelVersion)
         XCTAssertNil(echo.renderDurationMs)
         XCTAssertNil(echo.delayEstimateMs)
