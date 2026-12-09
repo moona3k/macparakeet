@@ -198,7 +198,8 @@ final class DictationOverlayController: DictationOverlayControlling {
         // hover zones drift. Command persistent recording is a wider text card;
         // this 195/36 math is the same pre-existing approximation (was 210/45)
         // and is not claimed to fit that layout.
-        let pillLength: CGFloat = placement.isVertical
+        let pillLength: CGFloat =
+            placement.isVertical
             ? DictationOverlayView.verticalRecordingPillLength
             : 195
         if placement.isVertical {
@@ -223,7 +224,7 @@ final class DictationOverlayController: DictationOverlayControlling {
         if along >= 0 && along < 36 {
             overlayViewModel.hoverTooltip = "Cancel (Esc)"
         } else if along > pillLength - 36 && along <= pillLength {
-                    if overlayViewModel.sessionKind == .command {
+            if overlayViewModel.sessionKind == .command {
                 overlayViewModel.hoverTooltip = "Stop & apply (Fn+Control)"
             } else {
                 let trigger = HotkeyTrigger.current

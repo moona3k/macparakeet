@@ -526,7 +526,8 @@ struct DictationOverlayView: View {
         spacing: CGFloat,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let layout = runsVertically
+        let layout =
+            runsVertically
             ? AnyLayout(VStackLayout(spacing: spacing - 2))
             : AnyLayout(HStackLayout(spacing: spacing))
         return layout(content)

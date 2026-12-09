@@ -88,7 +88,8 @@ struct IdlePillView: View {
     private var pillThickness: CGFloat { viewModel.isHovered ? 30 : 10 }
 
     private var dotsRow: some View {
-        let layout = viewModel.placement.isVertical
+        let layout =
+            viewModel.placement.isVertical
             ? AnyLayout(VStackLayout(spacing: 4))
             : AnyLayout(HStackLayout(spacing: 4))
         return layout {
