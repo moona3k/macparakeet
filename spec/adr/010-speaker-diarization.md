@@ -24,9 +24,13 @@ Nemotron result and log the unapplied bound; cancellation still propagates.
 Explicit count failures retain their existing behavior. Silence stays empty
 rather than inventing a minimum speaker.
 
-The microphone track remains **Me**. Only isolated system audio is diarized in
-meetings. Neither live transcription, ASR selection, source reconciliation nor
-speaker-word smoothing changes. Nemotron preserves overlapping acoustic intervals
+When system speech is transcribed, only the isolated system track is diarized
+and the microphone stays **Me**. When the microphone is the only source with
+recognized speech, meeting speaker detection can diarize that track instead.
+Microphone clusters are used when at least two claim timed words. Otherwise
+the saved transcript keeps **Me**. Calendar attendee bounds and voiceprint
+matching remain system-track only. Neither live transcription, ASR selection,
+source reconciliation nor speaker-word smoothing changes. Nemotron preserves overlapping acoustic intervals
 and brief activity at the service boundary; words still receive one label through
 the existing merger. A model's overlapping output is not itself source separation
 or proof that simultaneous speech was transcribed correctly.
@@ -173,14 +177,14 @@ FluidAudio's offline pipeline uses pyannote community-1 converted to CoreML, run
 
 ## Decision
 
-**Use FluidAudio's offline diarization pipeline (pyannote community-1 + WeSpeaker + VBx) for file/URL transcription and isolated system-track refinement after meeting capture. Do not use Sortformer or streaming diarization in the current product path.**
+**Use FluidAudio's offline diarization pipeline (pyannote community-1 + WeSpeaker + VBx) for file/URL transcription and isolated speech-track refinement after meeting capture. Do not use Sortformer or streaming diarization in the current product path.**
 
 ### Scope
 
 - **File transcription**: Run diarization after ASR on the same audio. Merge speaker segments with word-level timestamps.
 - **Dictation**: No diarization. Single-speaker by definition.
 - **YouTube transcription**: Diarization applies (same as file transcription).
-- **Meeting finalization**: Diarize the isolated system-audio side when enabled and supported; the microphone remains the local speaker track. Do not diarize the mixed playback artifact.
+- **Meeting finalization**: Diarize the isolated system track when it has timed speech. If there is no recognized system speech, use the timed microphone track. Do not diarize the mixed playback artifact.
 
 ### Integration approach
 

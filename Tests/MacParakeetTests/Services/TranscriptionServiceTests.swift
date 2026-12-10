@@ -3296,6 +3296,84 @@ final class TranscriptionServiceTests: XCTestCase {
         XCTAssertEqual(constraints, [nil])
     }
 
+    func testTranscribeMeetingDiarizesMicrophoneWithoutSystemSpeech() async throws {
+        for hasSystemTrack in [false, true] {
+            let recording =
+                try hasSystemTrack
+                ? makeDualSourceMeetingRecording(displayName: "In-person meeting")
+                : makeOneSourceMeetingRecording(displayName: "In-person meeting")
+            defer { try? FileManager.default.removeItem(at: recording.folderURL) }
+
+            let microphone = STTResult(
+                text: "Hello there. Welcome.",
+                words: [
+                    TimestampedWord(word: "Hello", startMs: 0, endMs: 240, confidence: 0.9),
+                    TimestampedWord(word: "there.", startMs: 400, endMs: 480, confidence: 0.9),
+                    TimestampedWord(word: "Welcome.", startMs: 700, endMs: 920, confidence: 0.9),
+                ]
+            )
+            let silence = STTResult(text: "", words: [])
+            await mockSTT.configureSequence(results: hasSystemTrack ? [microphone, silence] : [microphone])
+
+            let diarization = MockDiarizationService()
+            await diarization.configure(
+                result: MacParakeetDiarizationResult(
+                    segments: [
+                        SpeakerSegment(speakerId: "S1", startMs: 0, endMs: 240),
+                        SpeakerSegment(speakerId: "S2", startMs: 700, endMs: 920),
+                    ],
+                    speakerCount: 2,
+                    speakers: [SpeakerInfo(id: "S1", label: "Speaker 1"), SpeakerInfo(id: "S2", label: "Speaker 2")]
+                ))
+            let configuredService = TranscriptionService(
+                audioProcessor: mockAudio,
+                sttTranscriber: mockSTT,
+                transcriptionRepo: transcriptionRepo,
+                shouldDiarizeMeetings: { true },
+                diarizationService: diarization
+            )
+
+            let result = try await configuredService.transcribeMeeting(recording: recording)
+
+            XCTAssertEqual(result.rawTranscript, microphone.text)
+            XCTAssertEqual(result.speakerCount, 2)
+            XCTAssertEqual(result.speakers?.map(\.id), ["microphone:S1", "microphone:S2"])
+            XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), ["microphone:S1", nil, "microphone:S2"])
+        }
+    }
+
+    func testTranscribeMeetingKeepsMeWhenOnlyOneMicrophoneClusterClaimsWords() async throws {
+        let recording = try makeOneSourceMeetingRecording(displayName: "One person")
+        defer { try? FileManager.default.removeItem(at: recording.folderURL) }
+        await mockSTT.configure(
+            result: STTResult(
+                text: "Hello.",
+                words: [TimestampedWord(word: "Hello.", startMs: 0, endMs: 240, confidence: 0.9)]
+            ))
+        let diarization = MockDiarizationService()
+        await diarization.configure(
+            result: MacParakeetDiarizationResult(
+                segments: [
+                    SpeakerSegment(speakerId: "S1", startMs: 0, endMs: 240),
+                    SpeakerSegment(speakerId: "S2", startMs: 700, endMs: 920),
+                ],
+                speakerCount: 2,
+                speakers: [SpeakerInfo(id: "S1", label: "Speaker 1"), SpeakerInfo(id: "S2", label: "Speaker 2")]
+            ))
+        let configuredService = TranscriptionService(
+            audioProcessor: mockAudio,
+            sttTranscriber: mockSTT,
+            transcriptionRepo: transcriptionRepo,
+            shouldDiarizeMeetings: { true },
+            diarizationService: diarization
+        )
+
+        let result = try await configuredService.transcribeMeeting(recording: recording)
+
+        XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), ["microphone"])
+        XCTAssertEqual(result.speakers, [SpeakerInfo(id: "microphone", label: "Me")])
+    }
+
     func testTranscribeMeetingUsesMeetingDiarizationPreference() async throws {
         let recording = try makeDualSourceMeetingRecording(displayName: "Meeting Diarization Off")
         defer { try? FileManager.default.removeItem(at: recording.folderURL) }

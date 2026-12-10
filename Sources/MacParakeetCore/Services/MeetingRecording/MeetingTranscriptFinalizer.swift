@@ -7,7 +7,7 @@ struct MeetingTranscriptFinalizer {
         let startOffsetMs: Int
     }
 
-    struct SystemDiarization: Sendable {
+    struct TrackDiarization: Sendable {
         let speakers: [SpeakerInfo]
         let segments: [SpeakerSegment]
         /// Keyed by the same source-prefixed ids as `speakers`, empty when the
@@ -37,9 +37,20 @@ struct MeetingTranscriptFinalizer {
         let durationMs: Int?
     }
 
+    static func diarizationSource(for transcripts: [SourceTranscript]) -> AudioSource? {
+        if let system = transcripts.first(where: { $0.source == .system }) {
+            if !system.result.words.isEmpty { return .system }
+            if !system.result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+        }
+        return transcripts.contains {
+            $0.source == .microphone && !$0.result.words.isEmpty
+        } ? .microphone : nil
+    }
+
     static func finalize(
         sourceTranscripts: [SourceTranscript],
-        systemDiarization: SystemDiarization? = nil
+        systemDiarization: TrackDiarization? = nil,
+        microphoneDiarization: TrackDiarization? = nil
     ) -> FinalizedTranscript {
         let normalized = sourceTranscripts.sorted { lhs, rhs in
             if lhs.startOffsetMs == rhs.startOffsetMs {
@@ -64,10 +75,24 @@ struct MeetingTranscriptFinalizer {
             microphoneWords: shiftedWordsBySource[.microphone] ?? [],
             systemWords: systemWords
         )
-        let microphoneWords = sourceReconciliation.microphoneWords
+        var microphoneWords = sourceReconciliation.microphoneWords
+        var microphoneSpeakers: [SpeakerInfo] = []
+        if let microphoneDiarization {
+            let attributed = attributeWords(microphoneWords, segments: microphoneDiarization.segments)
+            let activeIDs = Set(attributed.compactMap(\.speakerId))
+            let speakers = microphoneDiarization.speakers.filter { activeIDs.contains($0.id) }
+            // Keep Me when only one cluster owns any timed words. Unclaimed
+            // words in a multi-voice recording stay unassigned.
+            if speakers.count > 1 {
+                microphoneWords = attributed
+                microphoneSpeakers = speakers
+            }
+        }
+
         let finalizedSystemWords: [WordTimestamp]
         if let systemDiarization {
-            finalizedSystemWords = attributeSystemWords(systemWords, segments: systemDiarization.segments)
+            finalizedSystemWords = attributeWords(
+                systemWords, segments: systemDiarization.segments, fallback: AudioSource.system.rawValue)
         } else {
             finalizedSystemWords = systemWords
         }
@@ -81,7 +106,7 @@ struct MeetingTranscriptFinalizer {
             return $0.startMs < $1.startMs
         }
 
-        let speakers = activeSpeakers(from: mergedWords, systemDiarization: systemDiarization)
+        let speakers = activeSpeakers(from: mergedWords, systemDiarization: systemDiarization) + microphoneSpeakers
         let diarizationSegments = buildDiarizationSegments(from: mergedWords)
         let rawTranscript = finalTranscriptText(
             from: normalized,
@@ -98,16 +123,12 @@ struct MeetingTranscriptFinalizer {
         )
     }
 
-    /// Assigns system-track words to diarized clusters.
-    ///
-    /// The words enter the merger unassigned, so a word that no segment
-    /// overlaps gets the same gap fill as in a file transcript. A word still
-    /// unassigned afterwards returns to the raw `system` id: it stays on the
-    /// system track rather than inheriting the preceding `Me` turn, and the
-    /// roster labels it unattributed (#1228).
-    private static func attributeSystemWords(
+    /// Reuse file-transcript gap filling. Unclaimed system words keep
+    /// their source ID so the roster can label them Unattributed (#1228).
+    private static func attributeWords(
         _ words: [WordTimestamp],
-        segments: [SpeakerSegment]
+        segments: [SpeakerSegment],
+        fallback: String? = nil
     ) -> [WordTimestamp] {
         let unassigned = words.map { word in
             var word = word
@@ -116,9 +137,9 @@ struct MeetingTranscriptFinalizer {
         }
         return SpeakerMerger.mergeWordTimestampsWithSpeakers(words: unassigned, segments: segments)
             .map { word in
-                guard word.speakerId == nil else { return word }
+                guard word.speakerId == nil, let fallback else { return word }
                 var word = word
-                word.speakerId = AudioSource.system.rawValue
+                word.speakerId = fallback
                 return word
             }
     }
@@ -141,7 +162,7 @@ struct MeetingTranscriptFinalizer {
 
     private static func activeSpeakers(
         from words: [WordTimestamp],
-        systemDiarization: SystemDiarization?
+        systemDiarization: TrackDiarization?
     ) -> [SpeakerInfo] {
         let activeIDs = Set(words.compactMap(\.speakerId))
         var speakers: [SpeakerInfo] = []
@@ -167,16 +188,17 @@ struct MeetingTranscriptFinalizer {
     }
 
     private static func buildDiarizationSegments(from words: [WordTimestamp]) -> [DiarizationSegmentRecord] {
-        guard let firstWord = words.first, let firstSpeaker = firstWord.speakerId else {
-            return []
-        }
+        guard let firstIndex = words.firstIndex(where: { $0.speakerId != nil }),
+            let firstSpeaker = words[firstIndex].speakerId
+        else { return [] }
+        let firstWord = words[firstIndex]
 
         var segments: [DiarizationSegmentRecord] = []
         var currentSpeaker = firstSpeaker
         var currentStart = firstWord.startMs
         var currentEnd = firstWord.endMs
 
-        for word in words.dropFirst() {
+        for word in words.dropFirst(firstIndex + 1) {
             guard let speakerId = word.speakerId else { continue }
 
             if speakerId == currentSpeaker, word.startMs - currentEnd <= 1500 {
@@ -271,6 +293,8 @@ struct MeetingTranscriptFinalizer {
         switch id {
         case AudioSource.microphone.rawValue:
             return 0
+        case let value? where value.hasPrefix("\(AudioSource.microphone.rawValue):"):
+            return 0
         case AudioSource.system.rawValue:
             return 1
         case let value? where value.hasPrefix("\(AudioSource.system.rawValue):"):
@@ -316,6 +340,8 @@ struct MeetingTranscriptFinalizer {
     private static func source(for speakerID: String?) -> AudioSource? {
         switch speakerID {
         case AudioSource.microphone.rawValue:
+            return .microphone
+        case let value? where value.hasPrefix("\(AudioSource.microphone.rawValue):"):
             return .microphone
         case AudioSource.system.rawValue:
             return .system

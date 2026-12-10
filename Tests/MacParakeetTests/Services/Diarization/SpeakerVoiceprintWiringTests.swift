@@ -84,7 +84,7 @@ final class SpeakerVoiceprintWiringTests: XCTestCase {
     /// would write a suggestion keyed to a speaker the transcript does not
     /// have — one the UI could never resolve.
     func testOnlyPersistedSpeakersAreScored() {
-        let diarization = MeetingTranscriptFinalizer.SystemDiarization(
+        let diarization = MeetingTranscriptFinalizer.TrackDiarization(
             speakers: [
                 SpeakerInfo(id: "system:S1", label: "Others 1"),
                 SpeakerInfo(id: "system:S2", label: "Others 2"),
@@ -107,7 +107,7 @@ final class SpeakerVoiceprintWiringTests: XCTestCase {
     }
 
     func testASpeakerWithoutAnEmbeddingIsSkipped() {
-        let diarization = MeetingTranscriptFinalizer.SystemDiarization(
+        let diarization = MeetingTranscriptFinalizer.TrackDiarization(
             speakers: [SpeakerInfo(id: "system:S1", label: "Others 1")],
             segments: [],
             speakerEmbeddings: [:],
@@ -123,7 +123,7 @@ final class SpeakerVoiceprintWiringTests: XCTestCase {
     }
 
     func testObservationsConvertDurationsToSeconds() throws {
-        let diarization = MeetingTranscriptFinalizer.SystemDiarization(
+        let diarization = MeetingTranscriptFinalizer.TrackDiarization(
             speakers: [SpeakerInfo(id: "system:S1", label: "Others 1")],
             segments: [],
             speakerEmbeddings: ["system:S1": embedding(voice: 0)],

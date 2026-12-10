@@ -592,7 +592,7 @@ On macOS 14 (Sonoma), Parakeet TDT long-form file, YouTube, and meeting jobs run
 
 > See [ADR-010](adr/010-speaker-diarization.md) for the full decision record.
 
-Speaker diarization ("who spoke when") runs after ASR on the complete saved source, in model pipelines entirely separate from ASR. It applies to file and YouTube transcription, and may refine the isolated system side of a finalized meeting. The microphone side of a meeting stays **Me**. It does not apply to dictation.
+Speaker diarization ("who spoke when") runs after ASR on the complete saved source, in model pipelines entirely separate from ASR. It applies to file and YouTube transcription and can refine an isolated speech track of a finalized meeting. If there is recognized system speech, the system track is eligible for speaker detection and the microphone stays **Me**. If the microphone is the only source with recognized speech, its timed words may be separated into speakers. It stays **Me** if fewer than two clusters claim words. It does not apply to dictation.
 
 `DiarizationServiceFactory.live` chooses the backend per request:
 
