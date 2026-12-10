@@ -155,7 +155,7 @@ final class MeetingTranscriptFinalizerSpeakerTests: XCTestCase {
         return MeetingTranscriptFinalizer.finalize(
             sourceTranscripts: sources,
             systemDiarization: segments.map {
-                MeetingTranscriptFinalizer.SystemDiarization(speakers: clusters, segments: $0)
+                MeetingTranscriptFinalizer.TrackDiarization(speakers: clusters, segments: $0)
             }
         )
     }

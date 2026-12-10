@@ -1418,10 +1418,8 @@ struct SettingsView: View {
 
                 settingsToggleRow(
                     title: "Speaker detection",
-                    detail: AppFeatures.isVoiceProfilesAvailable()
-                        ? "Split captured system audio into other speakers after recording when audio is clear."
-                        : "Automatically label up to eight other speakers in system audio after recording. "
-                            + "Your microphone stays labeled Me.",
+                    detail: "Label voices in system audio after recording. "
+                        + "When only the microphone captures speech, separate in-person voices instead.",
                     isOn: $viewModel.meetingSpeakerDiarization
                 )
 

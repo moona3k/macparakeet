@@ -2,7 +2,7 @@
 
 > Status: **Accepted**
 > Date: 2026-03-04
-> Current scope (2026-09-25): post-ASR file/URL transcription and isolated system-track meeting refinement. The Nemotron amendment below governs the default; the 2026-10-08 amendment governs the FluidAudio 0.17.7 pin; the 2026-10-12 amendment governs one-word speaker turns. Earlier model comparisons, throughput claims and Community-1-only decisions remain historical context. This development decision does not describe the stable DMG.
+> Current scope: post-ASR file/URL transcription and isolated speech-track refinement for finalized meetings with speaker detection enabled. The meeting track-selection rule below supersedes the earlier system-only scope. The Nemotron amendment below governs the default; the 2026-10-08 amendment governs the FluidAudio 0.17.7 pin; the 2026-10-12 amendment governs one-word speaker turns. Earlier model comparisons, throughput claims and Community-1-only decisions remain historical context. This development decision does not describe the stable DMG.
 
 ## Nemotron default decision (2026-09-25)
 
@@ -24,9 +24,13 @@ Nemotron result and log the unapplied bound; cancellation still propagates.
 Explicit count failures retain their existing behavior. Silence stays empty
 rather than inventing a minimum speaker.
 
-The microphone track remains **Me**. Only isolated system audio is diarized in
-meetings. Neither live transcription, ASR selection, source reconciliation nor
-speaker-word smoothing changes. Nemotron preserves overlapping acoustic intervals
+With meeting speaker detection enabled, recognized system speech selects the
+isolated system track and the microphone stays **Me**. When the microphone is the only source with
+recognized speech, meeting speaker detection can diarize that track instead.
+Microphone clusters are used when at least two claim timed words. Otherwise
+the saved transcript keeps **Me**. Calendar attendee bounds and voiceprint
+matching remain system-track only. Neither live transcription, ASR selection,
+source reconciliation nor speaker-word smoothing changes. Nemotron preserves overlapping acoustic intervals
 and brief activity at the service boundary; words still receive one label through
 the existing merger. A model's overlapping output is not itself source separation
 or proof that simultaneous speech was transcribed correctly.
@@ -173,14 +177,14 @@ FluidAudio's offline pipeline uses pyannote community-1 converted to CoreML, run
 
 ## Decision
 
-**Use FluidAudio's offline diarization pipeline (pyannote community-1 + WeSpeaker + VBx) for file/URL transcription and isolated system-track refinement after meeting capture. Do not use Sortformer or streaming diarization in the current product path.**
+**Use FluidAudio's offline diarization pipeline (pyannote community-1 + WeSpeaker + VBx) for file/URL transcription and isolated speech-track refinement after meeting capture. Do not use Sortformer or streaming diarization in the current product path.**
 
 ### Scope
 
 - **File transcription**: Run diarization after ASR on the same audio. Merge speaker segments with word-level timestamps.
 - **Dictation**: No diarization. Single-speaker by definition.
 - **YouTube transcription**: Diarization applies (same as file transcription).
-- **Meeting finalization**: Diarize the isolated system-audio side when enabled and supported; the microphone remains the local speaker track. Do not diarize the mixed playback artifact.
+- **Meeting finalization**: Diarize the isolated system track when it has timed speech. If there is no recognized system speech, use the timed microphone track. Do not diarize the mixed playback artifact.
 
 ### Integration approach
 
@@ -294,9 +298,9 @@ Skip diarization for: dictation (single speaker by design), or when the correspo
 > **Amendment (2026-07-03):** Meeting-corpus capture restored the default to
 > **ON where supported**. The `speakerDiarization` preference remains
 > UserDefaults-backed and user-controllable; an absent key resolves to on, while
-> an explicit stored `false` continues to disable speaker detection. Meetings
-> still only run diarization when a system-audio track exists, because the
-> meeting pipeline diarizes the isolated system side after capture. This aligns
+> an explicit stored `false` continues to disable speaker detection. At the
+> time, meeting diarization used the isolated system track. The current scope
+> above supersedes this track restriction. The feature aligns
 > with ADR-027's private speech-memory direction: speaker structure is only
 > recoverable while raw meeting audio exists, so capture-time diarization is the
 > last chance to preserve speaker labels in the corpus.
@@ -305,8 +309,8 @@ Skip diarization for: dictation (single speaker by design), or when the correspo
 > File and URL transcription continue to use the `speakerDiarization`
 > preference. Meeting recording now uses the independent
 > `meetingSpeakerDiarization` preference, also UserDefaults-backed and default
-> on where supported. Meetings still diarize only the isolated system-audio
-> track after capture; microphone words remain source-labeled as `Me`.
+> on where supported. At the time this preference controlled only the isolated
+> system track. It now controls the track selected by the current scope above.
 >
 > **2. The FluidAudio dependency surface has grown.** The core decision above
 > still stands — MacParakeet ships only the offline batch pipeline and uses
