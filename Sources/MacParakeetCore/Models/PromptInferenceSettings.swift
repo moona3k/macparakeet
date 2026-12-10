@@ -718,4 +718,24 @@ enum AnthropicModelPolicy {
     static func acceptsSampling(model: String) -> Bool {
         samplingCompatibleModelIDs.contains(model.lowercased())
     }
+
+    /// Claude ID with gateway/cloud decoration removed, or nil for non-Claude IDs.
+    /// Handles `bedrock/eu.anthropic.claude-sonnet-5`, `anthropic/claude-sonnet-5`,
+    /// `anthropic.claude-3-5-haiku-20241022-v1:0` and `claude-sonnet-5@20260101`.
+    static func gatewayClaudeID(_ model: String) -> String? {
+        var id = OpenAIModelPolicy.canonicalModelID(model)
+        if let range = id.range(of: "anthropic.", options: .backwards) {
+            id = String(id[range.upperBound...])
+        }
+        if let at = id.firstIndex(of: "@") { id = String(id[..<at]) }
+        id = id.replacingOccurrences(of: #"-v\d+(:\d+)?$"#, with: "", options: .regularExpression)
+        return id.hasPrefix("claude") ? id : nil
+    }
+
+    /// Claude reached through a gateway (Bifrost, LiteLLM, OpenRouter, Bedrock,
+    /// Vertex): unknown Claude IDs omit sampling, same rule as `acceptsSampling`.
+    static func gatewayOmitsSampling(model: String) -> Bool {
+        guard let id = gatewayClaudeID(model) else { return false }
+        return !acceptsSampling(model: id)
+    }
 }

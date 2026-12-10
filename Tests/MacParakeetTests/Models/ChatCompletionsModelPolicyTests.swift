@@ -44,6 +44,42 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
         XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "MiniMax-M2.7"))
     }
 
+    func testClaudeViaGatewayOmitsSampling() {
+        for model in [
+            "bedrock/eu.anthropic.claude-sonnet-5",
+            "bedrock/us.anthropic.claude-sonnet-5",
+            "anthropic/claude-sonnet-5",
+            "anthropic.claude-sonnet-5-v1:0",
+            "claude-sonnet-5@20260101",
+            "claude-sonnet-5",
+        ] {
+            XCTAssertTrue(
+                ChatCompletionsModelPolicy.shouldOmitSampling(model: model),
+                "\(model) must omit temperature and top_p"
+            )
+        }
+    }
+
+    func testLegacyClaudeViaGatewayKeepsSampling() {
+        for model in [
+            "anthropic/claude-sonnet-4-5",
+            "bedrock/eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "claude-haiku-4-5@20251001",
+        ] {
+            XCTAssertFalse(
+                ChatCompletionsModelPolicy.shouldOmitSampling(model: model),
+                "\(model) is allow-listed and still accepts sampling"
+            )
+        }
+    }
+
+    func testNonClaudeUnchangedByClaudeRule() {
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "gpt-4.1"))
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "bedrock/meta.llama3-70b-instruct-v1:0"))
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "anthropic-compatible-foo"))
+    }
+
     func testGPT5OmitStillWins() {
         XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: "gpt-5.5"))
         XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: "openai/gpt-5.6-sol"))

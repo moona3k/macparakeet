@@ -40,9 +40,12 @@ enum ChatCompletionsModelPolicy {
     }
 
     /// Kimi K2.5+ / K3 fix temperature and `top_p`; any other value 400s.
-    /// GPT-5 / o-series omission stays in `OpenAIModelPolicy`.
+    /// GPT-5 / o-series omission stays in `OpenAIModelPolicy`. Claude behind an
+    /// OpenAI-compatible gateway follows `AnthropicModelPolicy` (omit `temperature`
+    /// and `top_p` unless legacy allow-listed).
     static func shouldOmitSampling(model: String) -> Bool {
         OpenAIModelPolicy.shouldOmitSampling(model: model) || isKimi(canonicalModelID(model))
+            || AnthropicModelPolicy.gatewayOmitsSampling(model: model)
     }
 
     /// Prompt-settings thinking toggle. K2.7-code and K3 always think;
