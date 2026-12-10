@@ -3337,8 +3337,22 @@ final class TranscriptionServiceTests: XCTestCase {
 
             XCTAssertEqual(result.rawTranscript, microphone.text)
             XCTAssertEqual(result.speakerCount, 2)
-            XCTAssertEqual(result.speakers?.map(\.id), ["microphone:S1", "microphone:S2"])
-            XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), ["microphone:S1", nil, "microphone:S2"])
+            XCTAssertEqual(
+                result.speakers,
+                [
+                    SpeakerInfo(id: "microphone", label: "Unattributed"),
+                    SpeakerInfo(id: "microphone:S1", label: "Speaker 1"),
+                    SpeakerInfo(id: "microphone:S2", label: "Speaker 2"),
+                ])
+            let speakerIDs = ["microphone:S1", "microphone", "microphone:S2"]
+            XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), speakerIDs.map(Optional.some))
+            XCTAssertEqual(result.diarizationSegments?.map(\.speakerId), speakerIDs)
+            XCTAssertEqual(result.transcriptSegments?.map(\.speakerLabel), ["Speaker 1", "Unattributed", "Speaker 2"])
+            XCTAssertEqual(result.transcriptSegments?.map(\.text), ["Hello", "there.", "Welcome."])
+
+            let displayed = SpeakerAttributionResolver.resolve(transcription: result)
+            XCTAssertEqual(displayed.turns.map(\.speakerLabel), ["Speaker 1", "Unattributed", "Speaker 2"])
+            XCTAssertEqual(displayed.words.map(\.speakerId), speakerIDs.map(Optional.some))
         }
     }
 
@@ -3372,6 +3386,33 @@ final class TranscriptionServiceTests: XCTestCase {
 
         XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), ["microphone"])
         XCTAssertEqual(result.speakers, [SpeakerInfo(id: "microphone", label: "Me")])
+    }
+
+    func testTranscribeMeetingSkipsMicrophoneDiarizationWhenDisabled() async throws {
+        let recording = try makeOneSourceMeetingRecording(displayName: "Meeting speaker detection off")
+        defer { try? FileManager.default.removeItem(at: recording.folderURL) }
+        await mockSTT.configure(
+            result: STTResult(
+                text: "Hello.",
+                words: [TimestampedWord(word: "Hello.", startMs: 0, endMs: 240, confidence: 0.9)]
+            ))
+        let diarization = MockDiarizationService()
+        let service = TranscriptionService(
+            audioProcessor: mockAudio,
+            sttTranscriber: mockSTT,
+            transcriptionRepo: transcriptionRepo,
+            shouldDiarize: { true },
+            shouldDiarizeMeetings: { false },
+            diarizationService: diarization
+        )
+
+        let result = try await service.transcribeMeeting(recording: recording)
+        let diarizeCalled = await diarization.diarizeCalled
+
+        XCTAssertFalse(diarizeCalled)
+        XCTAssertEqual(result.speakerCount, 1)
+        XCTAssertEqual(result.speakers, [SpeakerInfo(id: "microphone", label: "Me")])
+        XCTAssertEqual(result.wordTimestamps?.map(\.speakerId), ["microphone"])
     }
 
     func testTranscribeMeetingUsesMeetingDiarizationPreference() async throws {

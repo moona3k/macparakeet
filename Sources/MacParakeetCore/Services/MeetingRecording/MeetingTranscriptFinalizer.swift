@@ -78,11 +78,12 @@ struct MeetingTranscriptFinalizer {
         var microphoneWords = sourceReconciliation.microphoneWords
         var microphoneSpeakers: [SpeakerInfo] = []
         if let microphoneDiarization {
-            let attributed = attributeWords(microphoneWords, segments: microphoneDiarization.segments)
+            let attributed = attributeWords(
+                microphoneWords, segments: microphoneDiarization.segments, fallback: AudioSource.microphone.rawValue)
             let activeIDs = Set(attributed.compactMap(\.speakerId))
             let speakers = microphoneDiarization.speakers.filter { activeIDs.contains($0.id) }
-            // Keep Me when only one cluster owns any timed words. Unclaimed
-            // words in a multi-voice recording stay unassigned.
+            // Keep Me when only one cluster owns any timed words. In a split
+            // recording, the original track ID carries the unclaimed words.
             if speakers.count > 1 {
                 microphoneWords = attributed
                 microphoneSpeakers = speakers
@@ -106,7 +107,8 @@ struct MeetingTranscriptFinalizer {
             return $0.startMs < $1.startMs
         }
 
-        let speakers = activeSpeakers(from: mergedWords, systemDiarization: systemDiarization) + microphoneSpeakers
+        let speakers = activeSpeakers(
+            from: mergedWords, systemDiarization: systemDiarization, microphoneSpeakers: microphoneSpeakers)
         let diarizationSegments = buildDiarizationSegments(from: mergedWords)
         let rawTranscript = finalTranscriptText(
             from: normalized,
@@ -123,12 +125,12 @@ struct MeetingTranscriptFinalizer {
         )
     }
 
-    /// Reuse file-transcript gap filling. Unclaimed system words keep
-    /// their source ID so the roster can label them Unattributed (#1228).
+    /// Keep a source ID on words the merger leaves unclaimed so the
+    /// transcript can give them an Unattributed turn (#1228).
     private static func attributeWords(
         _ words: [WordTimestamp],
         segments: [SpeakerSegment],
-        fallback: String? = nil
+        fallback: String
     ) -> [WordTimestamp] {
         let unassigned = words.map { word in
             var word = word
@@ -137,7 +139,7 @@ struct MeetingTranscriptFinalizer {
         }
         return SpeakerMerger.mergeWordTimestampsWithSpeakers(words: unassigned, segments: segments)
             .map { word in
-                guard word.speakerId == nil, let fallback else { return word }
+                guard word.speakerId == nil else { return word }
                 var word = word
                 word.speakerId = fallback
                 return word
@@ -162,43 +164,31 @@ struct MeetingTranscriptFinalizer {
 
     private static func activeSpeakers(
         from words: [WordTimestamp],
-        systemDiarization: TrackDiarization?
+        systemDiarization: TrackDiarization?,
+        microphoneSpeakers: [SpeakerInfo]
     ) -> [SpeakerInfo] {
         let activeIDs = Set(words.compactMap(\.speakerId))
-        var speakers: [SpeakerInfo] = []
-
-        if activeIDs.contains(AudioSource.microphone.rawValue) {
-            speakers.append(SpeakerInfo(id: AudioSource.microphone.rawValue, label: AudioSource.microphone.displayLabel))
+        let systemSpeakers = systemDiarization?.speakers.filter { activeIDs.contains($0.id) } ?? []
+        let tracks: [(AudioSource, [SpeakerInfo])] = [(.microphone, microphoneSpeakers), (.system, systemSpeakers)]
+        let sourceSpeakers = tracks.compactMap { source, clusters -> SpeakerInfo? in
+            guard activeIDs.contains(source.rawValue) else { return nil }
+            let label = clusters.isEmpty ? source.displayLabel : SpeakerInfo.unattributedTrackLabel
+            return SpeakerInfo(id: source.rawValue, label: label)
         }
-
-        let clusters = systemDiarization?.speakers.filter { activeIDs.contains($0.id) } ?? []
-
-        if activeIDs.contains(AudioSource.system.rawValue) {
-            // Beside diarized clusters, the raw system id holds only words no
-            // cluster claimed. "Others" would read as one more participant.
-            let label = clusters.isEmpty
-                ? AudioSource.system.displayLabel
-                : SpeakerInfo.unattributedSystemLabel
-            speakers.append(SpeakerInfo(id: AudioSource.system.rawValue, label: label))
-        }
-
-        speakers.append(contentsOf: clusters)
-
-        return speakers
+        return sourceSpeakers + systemSpeakers + microphoneSpeakers
     }
 
     private static func buildDiarizationSegments(from words: [WordTimestamp]) -> [DiarizationSegmentRecord] {
-        guard let firstIndex = words.firstIndex(where: { $0.speakerId != nil }),
-            let firstSpeaker = words[firstIndex].speakerId
-        else { return [] }
-        let firstWord = words[firstIndex]
+        guard let firstWord = words.first, let firstSpeaker = firstWord.speakerId else {
+            return []
+        }
 
         var segments: [DiarizationSegmentRecord] = []
         var currentSpeaker = firstSpeaker
         var currentStart = firstWord.startMs
         var currentEnd = firstWord.endMs
 
-        for word in words.dropFirst(firstIndex + 1) {
+        for word in words.dropFirst() {
             guard let speakerId = word.speakerId else { continue }
 
             if speakerId == currentSpeaker, word.startMs - currentEnd <= 1500 {
