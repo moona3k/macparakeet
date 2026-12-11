@@ -66,6 +66,10 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
             "bedrock/eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
             "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
             "claude-haiku-4-5@20251001",
+            "claude-3-5-sonnet@20240620",
+            "anthropic/claude-sonnet-4.6",
+            "anthropic.claude-v2:1",
+            "anthropic.claude-v2",
         ] {
             XCTAssertFalse(
                 ChatCompletionsModelPolicy.shouldOmitSampling(model: model),
@@ -78,6 +82,15 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
         XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "gpt-4.1"))
         XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "bedrock/meta.llama3-70b-instruct-v1:0"))
         XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "anthropic-compatible-foo"))
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "claude-compatible-foo"))
+        XCTAssertNil(AnthropicModelPolicy.gatewayClaudeID("claude-compatible-foo"))
+    }
+
+    func testGatewayClaudeIDNormalization() {
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("claude-3-5-sonnet@20240620"), "claude-3-5-sonnet-20240620")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("anthropic.claude-v2:1"), "claude-2.1")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("anthropic.claude-v2"), "claude-2")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"), "claude-3-5-haiku-20241022")
     }
 
     func testGPT5OmitStillWins() {

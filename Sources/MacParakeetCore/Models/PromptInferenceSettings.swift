@@ -721,21 +721,34 @@ enum AnthropicModelPolicy {
 
     /// Claude ID with gateway/cloud decoration removed, or nil for non-Claude IDs.
     /// Handles `bedrock/eu.anthropic.claude-sonnet-5`, `anthropic/claude-sonnet-5`,
-    /// `anthropic.claude-3-5-haiku-20241022-v1:0` and `claude-sonnet-5@20260101`.
+    /// `anthropic.claude-3-5-haiku-20241022-v1:0`, Vertex `claude-3-5-sonnet@20240620`
+    /// (becomes `claude-3-5-sonnet-20240620`) and Bedrock `anthropic.claude-v2:1`
+    /// (becomes `claude-2.1`).
     static func gatewayClaudeID(_ model: String) -> String? {
         var id = OpenAIModelPolicy.canonicalModelID(model)
         if let range = id.range(of: "anthropic.", options: .backwards) {
             id = String(id[range.upperBound...])
         }
-        if let at = id.firstIndex(of: "@") { id = String(id[..<at]) }
+        id = id.replacingOccurrences(of: "@", with: "-")
+        // Bedrock legacy IDs put the major version after `v`: claude-v2:1, claude-instant-v1.
+        if let m = id.range(of: #"^claude-(instant-)?v(\d+)(:(\d+))?$"#, options: .regularExpression) {
+            let parts = id[m].dropFirst("claude-".count).split(whereSeparator: { $0 == ":" })
+            let instant = parts[0].hasPrefix("instant-") ? "instant-" : ""
+            let major = parts[0].drop(while: { !$0.isNumber })
+            return "claude-\(instant)\(major)" + (parts.count > 1 ? ".\(parts[1])" : "")
+        }
         id = id.replacingOccurrences(of: #"-v\d+(:\d+)?$"#, with: "", options: .regularExpression)
-        return id.hasPrefix("claude") ? id : nil
+        // `claude-` alone is not enough (`claude-compatible-foo`): require a Claude family or version.
+        return id.range(of: #"^claude-(\d|opus|sonnet|haiku|instant)"#, options: .regularExpression) != nil ? id : nil
     }
 
     /// Claude reached through a gateway (Bifrost, LiteLLM, OpenRouter, Bedrock,
     /// Vertex): unknown Claude IDs omit sampling, same rule as `acceptsSampling`.
+    /// Dotted aliases (OpenRouter `claude-sonnet-4.6`) are also checked in the
+    /// allow-list's hyphenated form (`claude-sonnet-4-6`).
     static func gatewayOmitsSampling(model: String) -> Bool {
         guard let id = gatewayClaudeID(model) else { return false }
-        return !acceptsSampling(model: id)
+        let hyphenated = id.replacingOccurrences(of: #"\.(\d)"#, with: "-$1", options: .regularExpression)
+        return !(acceptsSampling(model: id) || acceptsSampling(model: hyphenated))
     }
 }
