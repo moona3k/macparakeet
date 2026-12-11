@@ -729,6 +729,8 @@ enum AnthropicModelPolicy {
         if let range = id.range(of: "anthropic.", options: .backwards) {
             id = String(id[range.upperBound...])
         }
+        // Vertex revision form `claude-3-5-sonnet-v2@20241022` maps to the dated ID `...-20241022`.
+        id = id.replacingOccurrences(of: #"-v\d+@(\d{8})$"#, with: "-$1", options: .regularExpression)
         id = id.replacingOccurrences(of: "@", with: "-")
         // Bedrock legacy IDs put the major version after `v`: claude-v2:1, claude-instant-v1.
         if let m = id.range(of: #"^claude-(instant-)?v(\d+)(:(\d+))?$"#, options: .regularExpression) {

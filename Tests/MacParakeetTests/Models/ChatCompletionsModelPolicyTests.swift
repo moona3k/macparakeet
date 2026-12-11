@@ -67,6 +67,8 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
             "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
             "claude-haiku-4-5@20251001",
             "claude-3-5-sonnet@20240620",
+            "claude-3-5-sonnet-v2@20241022",
+            "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
             "anthropic/claude-sonnet-4.6",
             "anthropic.claude-v2:1",
             "anthropic.claude-v2",
@@ -88,6 +90,8 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
 
     func testGatewayClaudeIDNormalization() {
         XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("claude-3-5-sonnet@20240620"), "claude-3-5-sonnet-20240620")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("claude-3-5-sonnet-v2@20241022"), "claude-3-5-sonnet-20241022")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"), "claude-3-5-sonnet-20241022")
         XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("anthropic.claude-v2:1"), "claude-2.1")
         XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("anthropic.claude-v2"), "claude-2")
         XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"), "claude-3-5-haiku-20241022")
