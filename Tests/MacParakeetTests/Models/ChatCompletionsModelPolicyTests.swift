@@ -93,6 +93,13 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
         XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"), "claude-3-5-haiku-20241022")
     }
 
+    func testNewClaudeFamilyViaGatewayOmitsSampling() {
+        for model in ["claude-fable-5-1", "anthropic/claude-fable-5.1", "bedrock/eu.anthropic.claude-fable-5-1"] {
+            XCTAssertNotNil(AnthropicModelPolicy.gatewayClaudeID(model), model)
+            XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: model), "\(model) rejects sampling")
+        }
+    }
+
     func testGPT5OmitStillWins() {
         XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: "gpt-5.5"))
         XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: "openai/gpt-5.6-sol"))

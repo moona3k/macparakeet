@@ -738,8 +738,9 @@ enum AnthropicModelPolicy {
             return "claude-\(instant)\(major)" + (parts.count > 1 ? ".\(parts[1])" : "")
         }
         id = id.replacingOccurrences(of: #"-v\d+(:\d+)?$"#, with: "", options: .regularExpression)
-        // `claude-` alone is not enough (`claude-compatible-foo`): require a Claude family or version.
-        return id.range(of: #"^claude-(\d|opus|sonnet|haiku|instant)"#, options: .regularExpression) != nil ? id : nil
+        // `claude-` alone is not enough (`claude-compatible-foo`): require a version or
+        // a named family followed by a version (`claude-fable-5-1`), so new families need no code change.
+        return id.range(of: #"^claude-(\d|opus|sonnet|haiku|instant|[a-z]+-\d)"#, options: .regularExpression) != nil ? id : nil
     }
 
     /// Claude reached through a gateway (Bifrost, LiteLLM, OpenRouter, Bedrock,
