@@ -44,6 +44,66 @@ final class ChatCompletionsModelPolicyTests: XCTestCase {
         XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "MiniMax-M2.7"))
     }
 
+    func testClaudeViaGatewayOmitsSampling() {
+        for model in [
+            "bedrock/eu.anthropic.claude-sonnet-5",
+            "bedrock/us.anthropic.claude-sonnet-5",
+            "anthropic/claude-sonnet-5",
+            "anthropic.claude-sonnet-5-v1:0",
+            "claude-sonnet-5@20260101",
+            "claude-sonnet-5",
+        ] {
+            XCTAssertTrue(
+                ChatCompletionsModelPolicy.shouldOmitSampling(model: model),
+                "\(model) must omit temperature and top_p"
+            )
+        }
+    }
+
+    func testLegacyClaudeViaGatewayKeepsSampling() {
+        for model in [
+            "anthropic/claude-sonnet-4-5",
+            "bedrock/eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            "claude-haiku-4-5@20251001",
+            "claude-3-5-sonnet@20240620",
+            "claude-3-5-sonnet-v2@20241022",
+            "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+            "anthropic/claude-sonnet-4.6",
+            "anthropic.claude-v2:1",
+            "anthropic.claude-v2",
+        ] {
+            XCTAssertFalse(
+                ChatCompletionsModelPolicy.shouldOmitSampling(model: model),
+                "\(model) is allow-listed and still accepts sampling"
+            )
+        }
+    }
+
+    func testNonClaudeUnchangedByClaudeRule() {
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "gpt-4.1"))
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "bedrock/meta.llama3-70b-instruct-v1:0"))
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "anthropic-compatible-foo"))
+        XCTAssertFalse(ChatCompletionsModelPolicy.shouldOmitSampling(model: "claude-compatible-foo"))
+        XCTAssertNil(AnthropicModelPolicy.gatewayClaudeID("claude-compatible-foo"))
+    }
+
+    func testGatewayClaudeIDNormalization() {
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("claude-3-5-sonnet@20240620"), "claude-3-5-sonnet-20240620")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("claude-3-5-sonnet-v2@20241022"), "claude-3-5-sonnet-20241022")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"), "claude-3-5-sonnet-20241022")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("anthropic.claude-v2:1"), "claude-2.1")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("anthropic.claude-v2"), "claude-2")
+        XCTAssertEqual(AnthropicModelPolicy.gatewayClaudeID("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"), "claude-3-5-haiku-20241022")
+    }
+
+    func testNewClaudeFamilyViaGatewayOmitsSampling() {
+        for model in ["claude-fable-5-1", "anthropic/claude-fable-5.1", "bedrock/eu.anthropic.claude-fable-5-1"] {
+            XCTAssertNotNil(AnthropicModelPolicy.gatewayClaudeID(model), model)
+            XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: model), "\(model) rejects sampling")
+        }
+    }
+
     func testGPT5OmitStillWins() {
         XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: "gpt-5.5"))
         XCTAssertTrue(ChatCompletionsModelPolicy.shouldOmitSampling(model: "openai/gpt-5.6-sol"))
