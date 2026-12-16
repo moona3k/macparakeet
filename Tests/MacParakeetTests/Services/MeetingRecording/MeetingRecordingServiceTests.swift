@@ -3032,7 +3032,7 @@ final class MeetingRecordingServiceTests: XCTestCase {
         let audioConverter = MockMeetingAudioFileConverter()
         let sttClient = LeasingMeetingSTTClient(
             selection: SpeechEngineSelection(engine: .cohere, language: "ja"),
-            capabilities: Self.dryRunNextVariantCapabilities(base: .cohere)
+            capabilities: Self.dryRunNextVariantCapabilities(base: .cohere(.march2026))
         )
         let service = MeetingRecordingService(
             audioCaptureService: captureService,

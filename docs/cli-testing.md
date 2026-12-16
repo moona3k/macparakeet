@@ -181,11 +181,13 @@ swift run macparakeet-cli transcribe "<FILE_OR_MEDIA_URL>" \
   --language ko
 ```
 
-Use Cohere explicitly for local batch plain-text runs after downloading the
-local Cohere model. Cohere requires a supported language hint or saved
-`cohere-language` default, which you can set or inspect with `config`. It has no
-live preview, word timestamps, speaker labels, diarization, or auto language
-detection:
+Use Cohere explicitly for local batch runs after downloading a local Cohere
+model. Cohere requires a supported language hint or saved `cohere-language`
+default, which you can set or inspect with `config`. It has no live preview or
+auto language detection. 03-2026 returns plain text without word timestamps or
+speaker labels; 2.0 Nano and 2.0 return word timestamps, so speaker detection
+labels their words. `--cohere-model` picks the checkpoint for one run and
+`cohere-model` saves it:
 
 ```bash
 swift run macparakeet-cli models download cohere-transcribe
@@ -195,6 +197,14 @@ swift run macparakeet-cli config get cohere-language
 swift run macparakeet-cli transcribe "<FILE_OR_MEDIA_URL>" \
   --engine cohere \
   --language ja
+
+swift run macparakeet-cli models download cohere-transcribe-2-nano
+swift run macparakeet-cli config set cohere-model 2.0-nano
+swift run macparakeet-cli transcribe "<FILE_OR_MEDIA_URL>" \
+  --engine cohere \
+  --cohere-model 2.0-nano \
+  --language en \
+  --format json
 ```
 
 `--language auto` or omitting `--language` lets Nemotron or Whisper detect the
@@ -285,7 +295,7 @@ swift run macparakeet-cli config set voice-return-triggers "hey parakeet|okay pa
 
 Supported keys: `telemetry`, `processing-mode`, `spoken-punctuation`, `remove-um-filler`, `speech-engine`,
 `parakeet-model`, `nemotron-model`, `nemotron-language`, `whisper-language`,
-`cohere-language`, `speaker-detection`, `meeting-speaker-detection`,
+`cohere-language`, `cohere-model`, `speaker-detection`, `meeting-speaker-detection`,
 `auto-meeting-titles`, `meeting-ai-output-language`, `save-transcription-audio`, `meeting-audio-retention`,
 `meeting-audio-source`, `start-meetings-muted`, `save-meeting-audio`, `youtube-audio-quality`,
 `meeting-artifacts-folder`, `meeting-hook-enabled`, `meeting-hook-path`,
@@ -357,13 +367,17 @@ swift run macparakeet-cli models download nemotron-english-1120ms
 swift run macparakeet-cli models select nemotron-english-1120ms
 swift run macparakeet-cli models download cohere-transcribe
 swift run macparakeet-cli models select cohere-transcribe
+swift run macparakeet-cli models download cohere-transcribe-2-nano
+swift run macparakeet-cli models select cohere-transcribe-2-nano
+swift run macparakeet-cli models download cohere-transcribe-2
 swift run macparakeet-cli models select whisper-large-v3-v20240930-turbo-632MB
 ```
 
 `models list` reports the selectable speech models MacParakeet exposes today:
 Parakeet v3, Parakeet v2, Parakeet Unified, the optional Orukeet preview
 (`parakeet-orukeet`), the two Nemotron Beta builds (multilingual and
-English-only), Cohere Transcribe, and the configured WhisperKit variant.
+English-only), Cohere Transcribe 03-2026, 2.0 Nano and 2.0, and the
+configured WhisperKit variant.
 `models select` writes
 the same shared default used by the GUI and `transcribe --engine app-default`;
 Nemotron, Cohere, and Whisper selection require the local model to be downloaded first.

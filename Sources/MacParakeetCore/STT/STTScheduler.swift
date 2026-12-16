@@ -501,6 +501,42 @@ public actor STTScheduler: STTManaging, STTDictationPreviewTranscribing, SpeechE
         }
     }
 
+    public func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
+        guard await cancelDictationPreviewIfNeeded() else {
+            throw STTError.engineBusy
+        }
+        // Shares the engine-switch guard + task slot: a checkpoint swap reloads
+        // the model and must not race transcription, meetings, or an engine
+        // switch.
+        guard acceptsNewJobs,
+            activeSpeechEngineSessionIDs.isEmpty,
+            !hasQueuedOrRunningJobs,
+            speechEngineSwitchTask == nil
+        else {
+            throw STTError.engineBusy
+        }
+
+        acceptsNewJobs = false
+        let switchTask = Task {
+            try await runtime.setCohereModelVariant(variant, onProgress: onProgress)
+        }
+        speechEngineSwitchTask = switchTask
+        defer {
+            speechEngineSwitchTask = nil
+            acceptsNewJobs = true
+        }
+        try await observingRuntimeTimeoutThrowing(reason: "set_cohere_model_variant") {
+            try await withTaskCancellationHandler {
+                try await switchTask.value
+            } onCancel: {
+                switchTask.cancel()
+            }
+        }
+    }
+
     public func engineSwitchAvailability() async -> SpeechEngineSwitchAvailability {
         if speechEngineSwitchTask != nil {
             return .switchInProgress

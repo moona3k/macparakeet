@@ -46,6 +46,9 @@ struct ConfigCommand: ParsableCommand {
                                     (multilingual build only)
           whisper-language          auto|<Whisper language code>    default: auto
           cohere-language           <Cohere language code>          default: en (no auto)
+          cohere-model              03-2026|2.0-nano|2.0            default: 03-2026
+                                    (2.0-nano under 16 GB of memory;
+                                    2.0-nano and 2.0 add word timestamps)
           speaker-detection         on|off                          default: on
           meeting-speaker-detection on|off                          default: on
           custom-vocabulary-boosting on|off                         default: off
@@ -148,6 +151,12 @@ struct ConfigCommand: ParsableCommand {
             valueSyntax: CohereTranscribeEngine.supportedLanguages.map(\.code).joined(separator: "|"),
             allowedValues: CohereTranscribeEngine.supportedLanguages.map(\.code),
             summary: "Default Cohere Transcribe language; Cohere has no auto-detect."
+        ),
+        CLIConfigKeySpec(
+            key: "cohere-model",
+            valueSyntax: CohereModelVariant.allCases.map(\.rawValue).joined(separator: "|"),
+            allowedValues: CohereModelVariant.allCases.map(\.rawValue),
+            summary: "Default Cohere Transcribe model: 03-2026 plain text, or 2.0-nano and 2.0 with word timestamps."
         ),
         CLIConfigKeySpec(
             key: "speaker-detection",
@@ -394,6 +403,8 @@ struct ConfigCommand: ParsableCommand {
             return SpeechEnginePreference.whisperDefaultLanguage(defaults: store) ?? WhisperLanguageCatalog.autoCode
         case "cohere-language":
             return SpeechEnginePreference.cohereDefaultLanguage(defaults: store) ?? "en"
+        case "cohere-model":
+            return SpeechEnginePreference.cohereModelVariant(defaults: store).rawValue
         case "speaker-detection":
             let on = UserDefaultsAppRuntimePreferences.speakerDiarizationEnabled(defaults: store)
             return on ? "on" : "off"
@@ -514,6 +525,10 @@ struct ConfigCommand: ParsableCommand {
             let language = try parseCohereLanguage(value)
             SpeechEnginePreference.saveCohereDefaultLanguage(language, defaults: store)
             return language
+        case "cohere-model":
+            let variant = try parseCohereModelVariant(value)
+            SpeechEnginePreference.saveCohereModelVariant(variant, defaults: store)
+            return variant.rawValue
         case "speaker-detection":
             let parsed = try parseBool(value, key: key)
             store.set(parsed, forKey: UserDefaultsAppRuntimePreferences.speakerDiarizationKey)
@@ -693,6 +708,22 @@ struct ConfigCommand: ParsableCommand {
         default:
             throw ValidationError("Invalid value for nemotron-model: '\(value)'. Use multilingual-1120ms or english-1120ms.")
         }
+    }
+
+    /// Accepts the stored model ids (`03-2026`, `2.0-nano`, `2.0`) and the
+    /// `models list` ids (`cohere-transcribe`, `cohere-transcribe-2-nano`,
+    /// `cohere-transcribe-2`).
+    static func parseCohereModelVariant(_ value: String) throws -> CohereModelVariant {
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        if let variant = CohereModelVariant(rawValue: raw)
+            ?? CohereModelVariant.allCases.first(where: { $0.cliModelID == raw })
+        {
+            return variant
+        }
+        let allowed = CohereModelVariant.allCases.map(\.rawValue).joined(separator: ", ")
+        throw ValidationError("Invalid value for cohere-model: '\(value)'. Use one of: \(allowed).")
     }
 
     static func parseWhisperLanguage(_ value: String) throws -> String? {

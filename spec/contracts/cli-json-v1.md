@@ -580,6 +580,10 @@ segments and additive artifact paths, command-level JSON failure envelopes, and
 
 `models list` may include the additive `parakeet-orukeet` entry. Its engine is `parakeet` and variant is `orukeet`; it does not change the default v3 selection. `models download/select/delete parakeet-orukeet`, `config set parakeet-model orukeet`, and `transcribe --parakeet-model orukeet` address the independent preview cache. Transcription results attribute this model as `engineVariant: "orukeet"`, never `v3`.
 
+## Cohere model identity
+
+`models list` includes `cohere-transcribe` (03-2026), `cohere-transcribe-2-nano` and `cohere-transcribe-2`. Each has engine `cohere` and variant `03-2026`, `2.0-nano` or `2.0`. `models select` of a Cohere id saves both the engine and the `cohere-model` setting; `models status --json` reports it as `cohereModelVariant`. `transcribe --cohere-model` and `retranscribe --cohere-model` override it for one run. Transcription JSON from a 2.0 checkpoint adds `wordTimestamps` (confidence `0`, no score reported) and an `engineVariant` of checkpoint plus compute policy, such as `2.0-nano-ane`; 03-2026 output keeps `ane` or `gpu` and no word timestamps.
+
 ## When this changes
 
 Update this file, `Sources/CLI/CHANGELOG.md`, `docs/cli-testing.md`,

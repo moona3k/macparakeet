@@ -42,6 +42,8 @@ def test_manifest_covers_shipping_engines() -> None:
         "nemotron-multi",
         "whisper",
         "cohere",
+        "cohere-2-nano",
+        "cohere-2",
     }
     check("all shipping/evaluated engines listed", expected <= engine_ids, str(expected - engine_ids))
     cohere = next((engine for engine in data["engines"] if engine["id"] == "cohere"), None)

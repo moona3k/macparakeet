@@ -2032,7 +2032,7 @@ final class DictationServiceTests: XCTestCase {
             sttTranscriber: mockSTT,
             dictationRepo: dictationRepo,
             shouldShowDictationPreview: { true },
-            dictationPreviewSpeechEngine: { Self.previewSpeechEngine(.cohere, language: "ja") },
+            dictationPreviewSpeechEngine: { Self.previewSpeechEngine(.cohere(.march2026), language: "ja") },
             dictationPreviewInterval: .zero
         )
         await mockSTT.configure(result: STTResult(text: "cohere final", words: [], engine: .cohere))

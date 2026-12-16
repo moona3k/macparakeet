@@ -76,23 +76,25 @@ Parakeet remains the default because it is faster, lower-latency, and lower-memo
 
 **Planned audio navigation (#836):** The [independent speaker timeline](contracts/audio-speaker-timeline-v1.md)
 will preserve audio-derived speaker turns without requiring Cohere word timestamps.
-This is planned work, not a new Cohere decoder capability or current speaker-labeled-text support.
-The current output and capture behavior below remain accurate.
+It still matters for 03-2026, which has none; the 2.0 checkpoints below already label words.
 
 Cohere Transcribe (`cohere-transcribe-03-2026`, 2B, Apache-2.0) was evaluated by the gold-standard benchmark (`benchmarks/asr/`, PR #568) and is shipped as an opt-in local engine for accuracy-critical record-then-transcribe work. It runs on-device through the same FluidAudio CoreML SDK as Parakeet/Nemotron — FluidAudio >= 0.15.4 exposes a public `CoherePipeline`; q8 model repo `FluidInference/cohere-transcribe-03-2026-coreml` — so no MLX or new runtime is required, unlike the deferred MLX-only candidates (Qwen3-ASR, Moonshine).
+
+Cohere Transcribe 2.0 (2B, f16) and 2.0 Nano (450M, q8), released on 2026-12-07 under Apache-2.0 for the same 14 languages, are checkpoints of the same engine since the FluidAudio 0.18.7 pin (ADR-001 December 2026 addendum). Their repos are `FluidInference/cohere-transcribe-2.0-coreml` and `FluidInference/cohere-transcribe-2.0-nano-coreml`.
 
 | Property | Value |
 |----------|-------|
 | Status | Shipped opt-in local engine; not the default |
 | Runtime | FluidAudio `CoherePipeline` through `CohereTranscribeEngine` |
-| Model cache | `~/Library/Application Support/FluidAudio/Models/cohere-transcribe/q8` |
-| Accuracy | Most accurate on-device: English macro WER 2.07% (full LibriSpeech); best Japanese (FLEURS CER 5.56). Significant lead only on noisy English + Japanese; clean EN/KO/ZH are statistical ties (paired-bootstrap CIs) |
-| Output | Plain transcript text; no word timestamps, no speaker labels, no live partials |
-| Selection | Explicit in Settings or CLI (`--engine cohere --language <code>`); `models select cohere-transcribe`; no automatic fallback |
-| Download | ~2.1 GB, explicit Settings/CLI download (`models download cohere-transcribe`) before selection or transcription; normal transcription paths fail fast if the model is missing |
+| Model cache | `~/Library/Application Support/FluidAudio/Models/` plus `cohere-transcribe/q8` (03-2026), `cohere-transcribe-2.0-nano/q8` (2.0 Nano) or `cohere-transcribe-2.0/f16` (2.0) |
+| Accuracy | 2.0 is the most accurate on-device engine: English macro WER 1.97% (full LibriSpeech), significantly better than Parakeet Unified on both subsets and better than 03-2026 on every FLEURS language tested (en, ko, ja, zh); it ties 03-2026 (2.07%) on LibriSpeech. 2.0 Nano (2.47%) ties Parakeet Unified on English and beats 03-2026 on Korean and Chinese. Paired-bootstrap CIs and the 03-2026 baseline: `docs/research/2026-12-16-cohere-transcribe-2-benchmark.md` and `benchmarks/asr/README.md` |
+| Output | 03-2026: plain transcript text, no word timestamps or speaker labels. 2.0 Nano and 2.0: text plus word timestamps (confidence 0, FluidAudio 0.18.7 reports no score), so speaker detection labels words. No live partials for any checkpoint |
+| Checkpoints | `CohereModelVariant`: 03-2026 (2B q8, ~2.1 GB, 16 GB floor), 2.0 Nano (450M q8, ~600 MB, 8 GB floor), 2.0 (2B f16, ~4.3 GB, 16 GB floor). Default 03-2026, or 2.0 Nano under 16 GB. Each has its own cache folder and is downloaded and deleted separately |
+| Selection | Explicit in Settings (engine tile plus the Cohere Model card) or CLI (`--engine cohere --cohere-model 03-2026\|2.0-nano\|2.0 --language <code>`, `config set cohere-model`, `models select cohere-transcribe\|cohere-transcribe-2-nano\|cohere-transcribe-2`); no automatic fallback |
+| Download | Explicit Settings/CLI download of the chosen checkpoint before selection or transcription; normal transcription paths fail fast if it is missing |
 | Compute | Defaults to Core ML CPU+Neural Engine (`ane`) to avoid the recurring per-launch GPU specialization cost. A Settings control (shown when Cohere is active) and the `cohereComputePolicy` default let users opt into GPU for faster warm latency; the change applies on the next Cohere load (relaunch) |
 
-Cohere is batch-only and single-flight inside the shared runtime. Dictation records first and transcribes after the user stops; it does not show live dictation preview. File transcription and meeting finalization can use Cohere, but meeting live preview chunks are disabled and meeting transcripts degrade to plain text because Cohere does not emit word timestamps. `STTScheduler` treats Cohere as a global serialized resource so an interactive Cohere dictation finalization is not hidden behind an engine-internal wait while another Cohere batch job is running; Parakeet and Nemotron keep the normal interactive/background split for low-latency dictation. Parakeet v3 stays the default and WhisperKit remains the lighter broad-coverage option; Cohere is for users who explicitly accept the larger model and memory footprint for accuracy. Full benchmark methodology, CIs, and speed/memory tables: `benchmarks/asr/README.md`.
+Cohere is batch-only and single-flight inside the shared runtime. Dictation records first and transcribes after the user stops; it does not show live dictation preview. File transcription and meeting finalization can use Cohere, but meeting live preview chunks are disabled. With 03-2026, meeting transcripts degrade to plain text because it emits no word timestamps; the 2.0 checkpoints decode through FluidAudio's `transcribeLong` (35 s windows, 256-slot decoder) and keep speaker-labeled words. Switching checkpoints while Cohere is active reloads the runtime and restores the previous checkpoint if the new one fails to load. `STTScheduler` treats Cohere as a global serialized resource so an interactive Cohere dictation finalization is not hidden behind an engine-internal wait while another Cohere batch job is running; Parakeet and Nemotron keep the normal interactive/background split for low-latency dictation. Parakeet v3 stays the default and WhisperKit remains the lighter broad-coverage option; Cohere is for users who explicitly accept the larger model and memory footprint for accuracy. Full benchmark methodology, CIs, and speed/memory tables: `benchmarks/asr/README.md`.
 
 ### Three-Chip Architecture
 
@@ -214,7 +216,7 @@ small user vocabularies rather than full dictionaries.
 | Capability | Model | Details |
 |-----------|-------|---------|
 | Streaming ASR | Parakeet EOU 1.1B | Real-time with end-of-utterance detection, 160ms-1600ms chunks |
-| Speaker diarization (automatic, after ASR) | Nemotron 3, `fast128`, through FluidAudio 0.17.7 | ~199 MB pinned assets; eight-speaker limit per source; overlapping activity retained. See ADR-010 and the matched evaluation in `benchmarks/diarization/2026-09-25-nemotron-evaluation.md`. |
+| Speaker diarization (automatic, after ASR) | Nemotron 3, `fast128`, through FluidAudio 0.18.7 | ~199 MB pinned assets; eight-speaker limit per source; overlapping activity retained. See ADR-010 and the matched evaluation in `benchmarks/diarization/2026-09-25-nemotron-evaluation.md`. |
 | Speaker diarization (explicit count / experimental voice profiles) | Pyannote community-1 + WeSpeaker v2 + VBx clustering | Existing high-accuracy configuration and speaker-count constraints; no fixed eight-speaker cap. Also handles a calendar bound violated by Nemotron. |
 | Speaker diarization (streaming) | Sortformer (NVIDIA) | ~32% DER, 4 speaker max. Not used — see ADR-010 for rationale. |
 | Voice activity detection | Silero | 96% accuracy, 1220x RTF |
@@ -548,7 +550,7 @@ This replaces the previous Python venv bootstrap (~500 MB deps + ~2.5 GB model).
 | Parakeet cold start | 0.38 s (v3), 0.55 s (v2), 0.93 s (Unified) in the Apple M4 Pro speed/memory micro-bench |
 | Short dictation (5-10 seconds audio) | Usually sub-100ms STT work once the selected Parakeet build is ready |
 | Long file transcription | Parakeet v3/v2/Unified measured ~81-93x steady RTFx, roughly 39-44 seconds per hour of audio before I/O and post-processing overhead |
-| Optional engines | Nemotron measured ~57-61x, Whisper ~14x, and Cohere ~11x with a ~73 s cold start and ~11.6 GB peak RSS in the committed reference row |
+| Optional engines | Nemotron measured ~57-61x, Whisper ~14x, and Cohere 03-2026 ~11x with a ~73 s cold start and ~11.6 GB peak RSS in the committed reference row. On an Apple M5 Max under partial load (GPU compute policy, `macparakeet-cli`), Cohere 2.0 Nano measured ~62x with a 2.2 s cold start and Cohere 2.0 ~42x with a 3.1 s cold start, against ~23x and 68.5 s for 03-2026 and ~55x for Parakeet Unified in the same run (`docs/research/2026-12-16-cohere-transcribe-2-benchmark.md`) |
 
 These figures are Apple M4 Pro benchmark evidence from `benchmarks/asr/`, not universal latency promises. WhisperKit exists for language coverage and should not be described as matching Parakeet latency. Cohere exists for accuracy-critical batch work and should not be described as matching Parakeet memory or cold-start behavior.
 
@@ -570,7 +572,9 @@ On macOS 14 (Sonoma), Parakeet TDT long-form file, YouTube, and meeting jobs run
 
 - Parakeet STT: 115-131 MB peak RSS in the non-boosted M4 Pro speed/memory benchmark, depending on build
 - Recognition-time custom vocabulary boosting: adds the CTC sidecar; benchmark a representative boosted-vocab case before publishing a boosted memory number
-- Cohere Transcribe: ~11.6 GB peak RSS in the committed speed/memory reference row; treat it as a 16 GB+ opt-in batch engine
+- Cohere Transcribe 03-2026: ~11.6 GB peak RSS in the committed speed/memory reference row; treat it as a 16 GB+ opt-in batch engine
+- Cohere Transcribe 2.0 Nano: about 1.2 GB peak footprint on the GPU compute policy and under 0.5 GB on the Neural Engine; 8 GB floor
+- Cohere Transcribe 2.0: about 4.8 GB peak footprint on the GPU compute policy plus about 4 GB of mapped f16 weights, and under 0.7 GB footprint on the Neural Engine; 16 GB floor
 - App process (UI + services): ~100 MB
 - Audio buffers: ~50 MB
 - Illustrative warm single-slot budget: ~200-250 MB before diarization
@@ -683,7 +687,7 @@ speaker is kept, since it is mostly a real reply
 ([issue #1046](https://github.com/moona3k/macparakeet/issues/1046)). This does
 not change diarizer output.
 
-The app pins FluidAudio 0.17.7 (ADR-010 2026-10-08 amendment). Older Community-1 measurements under 0.15.x are not current app accuracy or throughput guarantees. Asset sizes above also do not measure peak process memory. See ADR-010's 2026-09-25 Nemotron amendment and its earlier amendments for provenance and the remaining DER gap.
+The app pins FluidAudio 0.18.7 (ADR-010 2026-12-16 amendment), which keeps 0.17.7 speaker results by pinning `exclusiveSegments`. Older Community-1 measurements under 0.15.x are not current app accuracy or throughput guarantees. Asset sizes above also do not measure peak process memory. See ADR-010's 2026-09-25 Nemotron amendment and its earlier amendments for provenance and the remaining DER gap.
 
 ### What's NOT included
 

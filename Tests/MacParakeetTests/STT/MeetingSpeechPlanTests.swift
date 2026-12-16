@@ -23,7 +23,7 @@ final class MeetingSpeechPlanTests: XCTestCase {
         let plan = MeetingSpeechPlan.resolve(
             live: live,
             final: final,
-            liveCapabilities: SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+            liveCapabilities: SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.march2026))
         )
 
         XCTAssertNil(plan.preview)

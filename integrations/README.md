@@ -304,14 +304,19 @@ or `transcribe --parakeet-model orukeet`. The default stays v3, and results
 from that build report `engineVariant` `orukeet`. It has no native streaming,
 tail-window preview, or recognition-time vocabulary boosting. Use Nemotron
 Beta when streaming preview matters, Whisper for broad-language
-files/media/retranscription, and Cohere only for local batch plain text with an
-explicit language.
+files/media/retranscription, and Cohere for local batch transcription with an
+explicit language. Cohere 03-2026 returns plain text; 2.0 Nano and 2.0 add
+word timestamps, so speaker labels attach to words. Pick one per run with
+`--cohere-model 03-2026|2.0-nano|2.0`, or save it with `config set cohere-model`.
+2.0 results report `engineVariant` as checkpoint plus compute policy, such as
+`2.0-nano-ane`.
 
 Nemotron, Cohere, and Whisper require local model downloads before first use:
 
 ```bash
 macparakeet-cli models download nemotron-multilingual-1120ms
 macparakeet-cli models download cohere-transcribe
+macparakeet-cli models download cohere-transcribe-2-nano
 macparakeet-cli models download whisper-large-v3-v20240930-turbo-632MB
 ```
 
@@ -323,12 +328,14 @@ macparakeet-cli models select parakeet-v3 --json
 macparakeet-cli models select parakeet-v2 --json
 macparakeet-cli models select nemotron-multilingual-1120ms --json
 macparakeet-cli models select cohere-transcribe --json
+macparakeet-cli models select cohere-transcribe-2-nano --json
 macparakeet-cli models select whisper-large-v3-v20240930-turbo-632MB --json
 ```
 
 ```bash
 macparakeet-cli transcribe /path/to/spanish.mp3 --engine nemotron --language auto --format json
 macparakeet-cli transcribe /path/to/japanese.m4a --engine cohere --language ja --format json
+macparakeet-cli transcribe /path/to/meeting.m4a --engine cohere --cohere-model 2.0-nano --language en --format json
 macparakeet-cli transcribe /path/to/korean.mp3 --engine whisper --language ko --format json
 ```
 
@@ -374,6 +381,7 @@ macparakeet-cli config set parakeet-model v3
 macparakeet-cli config set nemotron-language auto
 macparakeet-cli config set whisper-language ko
 macparakeet-cli config set cohere-language ja
+macparakeet-cli config set cohere-model 2.0-nano
 macparakeet-cli config set processing-mode raw
 macparakeet-cli config set remove-um-filler off
 macparakeet-cli config set speaker-detection off

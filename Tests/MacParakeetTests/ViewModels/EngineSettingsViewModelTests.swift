@@ -23,11 +23,14 @@ final class EngineSettingsViewModelTests: XCTestCase {
         parakeetCached: @escaping @Sendable (ParakeetModelVariant) -> Bool = { _ in false },
         nemotronCached: @escaping @Sendable (NemotronModelVariant, String?) -> Bool = { _, _ in false },
         cohereCached: @escaping @Sendable () -> Bool = { false },
+        // Per-checkpoint override; when nil every checkpoint reads `cohereCached`.
+        cohereVariantCached: (@Sendable (CohereModelVariant) -> Bool)? = nil,
         cohereCacheDirectoryExists: @escaping @Sendable () -> Bool = { false },
         deleteParakeet: @escaping @Sendable (ParakeetModelVariant) -> Bool = { _ in false },
         deleteNemotron: @escaping @Sendable (NemotronModelVariant, String?) -> Bool = { _, _ in false },
         deleteWhisper: @escaping @Sendable (String) -> Bool = { _ in false },
         deleteCohere: @escaping @Sendable () -> Bool = { false },
+        deleteCohereVariant: (@Sendable (CohereModelVariant) -> Bool)? = nil,
         // Default well above the Cohere gate so non-memory tests are unaffected
         // by the host's actual RAM (CI runners can be < 16 GB).
         physicalMemoryBytes: @escaping @Sendable () -> UInt64 = { 32 * 1024 * 1024 * 1024 }
@@ -36,12 +39,12 @@ final class EngineSettingsViewModelTests: XCTestCase {
             defaults: defaults,
             parakeetModelVariantCached: parakeetCached,
             nemotronModelVariantCached: nemotronCached,
-            cohereModelCached: cohereCached,
-            cohereModelCacheDirectoryExists: cohereCacheDirectoryExists,
+            cohereModelCached: cohereVariantCached ?? { _ in cohereCached() },
+            cohereModelCacheDirectoryExists: { _ in cohereCacheDirectoryExists() },
             deleteParakeetModelOnDisk: deleteParakeet,
             deleteNemotronModelOnDisk: deleteNemotron,
             deleteWhisperModelOnDisk: deleteWhisper,
-            deleteCohereModelOnDisk: deleteCohere,
+            deleteCohereModelOnDisk: deleteCohereVariant ?? { _ in deleteCohere() },
             physicalMemoryBytes: physicalMemoryBytes
         )
     }
@@ -479,7 +482,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
         XCTAssertNil(vm.pendingSpeechEngineSwitchConfirmation)
         XCTAssertEqual(vm.speechEnginePreference, .parakeet)
         XCTAssertEqual(SpeechEnginePreference.current(defaults: defaults), .parakeet)
-        XCTAssertEqual(vm.speechEngineError, "Finish deleting Cohere Transcribe before switching engines.")
+        XCTAssertEqual(vm.speechEngineError, "Finish deleting Cohere Transcribe 03-2026 before switching engines.")
     }
 
     func testConfirmPendingSwitchBlocksCohereWhileModelStatusCheckIsInFlightAndCacheMissing() {
@@ -492,7 +495,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
         XCTAssertNil(vm.pendingSpeechEngineSwitchConfirmation)
         XCTAssertEqual(vm.speechEnginePreference, .parakeet)
         XCTAssertEqual(SpeechEnginePreference.current(defaults: defaults), .parakeet)
-        XCTAssertEqual(vm.speechEngineError, "Download Cohere Transcribe before switching engines.")
+        XCTAssertEqual(vm.speechEngineError, "Download Cohere Transcribe 03-2026 before switching engines.")
     }
 
     func testConfirmPendingSwitchClearsPendingAndRestoresCurrentEngineWhenCohereModelIsMissing() {
@@ -505,16 +508,167 @@ final class EngineSettingsViewModelTests: XCTestCase {
         XCTAssertNil(vm.pendingSpeechEngineSwitchConfirmation)
         XCTAssertEqual(vm.speechEnginePreference, .parakeet)
         XCTAssertEqual(SpeechEnginePreference.current(defaults: defaults), .parakeet)
-        XCTAssertEqual(vm.speechEngineError, "Download Cohere Transcribe before switching engines.")
+        XCTAssertEqual(vm.speechEngineError, "Download Cohere Transcribe 03-2026 before switching engines.")
         XCTAssertFalse(vm.speechEngineSwitching)
         XCTAssertNil(vm.speechEngineSwitchTarget)
+    }
+
+    // MARK: - Cohere checkpoint
+
+    private let gib: UInt64 = 1024 * 1024 * 1024
+
+    private func persistedCohereVariant() -> CohereModelVariant {
+        SpeechEnginePreference.cohereModelVariant(defaults: defaults, physicalMemoryBytes: 32 * gib)
+    }
+
+    func testFreshLowMemoryMacStartsOnNanoAndMeetsItsFloor() {
+        let vm = makeViewModel(physicalMemoryBytes: { 8 * self.gib })
+        XCTAssertEqual(vm.cohereModelVariant, .transcribe2Nano)
+        XCTAssertTrue(vm.cohereMeetsMemoryRequirement)
+        XCTAssertFalse(vm.cohereMeetsMemoryRequirement(for: .march2026))
+        XCTAssertFalse(vm.cohereMeetsMemoryRequirement(for: .transcribe2))
+    }
+
+    func testCohereVariantChangeWhileUnusedSavesWithoutABanner() async throws {
+        let client = MockSTTClient()
+        let vm = makeViewModel()
+        vm.configure(speechEngineSwitcher: client)
+        XCTAssertEqual(vm.cohereModelVariant, .march2026)
+
+        // Not downloaded is fine: nothing loads it until Cohere is used.
+        vm.cohereModelVariant = .transcribe2Nano
+        XCTAssertFalse(vm.speechEngineSwitching)
+
+        try await waitUntil { self.persistedCohereVariant() == .transcribe2Nano }
+        let switches = await client.cohereModelVariantSwitches
+        XCTAssertEqual(switches, [.transcribe2Nano])
+        XCTAssertFalse(vm.isCohereVariantSwitch)
+        XCTAssertNil(vm.speechEngineError)
+    }
+
+    func testCohereVariantChangeWhileInUseRequiresTheDownload() async throws {
+        SpeechEnginePreference.cohere.save(to: defaults)
+        let client = MockSTTClient()
+        let vm = makeViewModel(cohereVariantCached: { $0 == .march2026 })
+        vm.configure(speechEngineSwitcher: client)
+        vm.downloadedCohereVariants = [.march2026]
+
+        vm.cohereModelVariant = .transcribe2
+
+        XCTAssertEqual(vm.cohereModelVariant, .march2026)
+        XCTAssertEqual(vm.speechEngineError, "Download Cohere Transcribe 2.0 before switching to it.")
+        XCTAssertFalse(vm.speechEngineSwitching)
+        XCTAssertEqual(persistedCohereVariant(), .march2026)
+        let switches = await client.cohereModelVariantSwitches
+        XCTAssertTrue(switches.isEmpty)
+    }
+
+    func testCohereVariantChangeWhileInUseIsGatedOnTheTargetMemoryFloor() async throws {
+        SpeechEnginePreference.cohere.save(to: defaults)
+        SpeechEnginePreference.saveCohereModelVariant(.transcribe2Nano, defaults: defaults)
+        let client = MockSTTClient()
+        let vm = makeViewModel(cohereCached: { true }, physicalMemoryBytes: { 8 * self.gib })
+        vm.configure(speechEngineSwitcher: client)
+        vm.downloadedCohereVariants = Set(CohereModelVariant.allCases)
+
+        vm.cohereModelVariant = .transcribe2
+
+        XCTAssertEqual(vm.cohereModelVariant, .transcribe2Nano)
+        XCTAssertEqual(vm.speechEngineError, EngineSettingsViewModel.cohereInsufficientMemoryMessage(for: .transcribe2))
+        let switches = await client.cohereModelVariantSwitches
+        XCTAssertTrue(switches.isEmpty)
+    }
+
+    func testCohereVariantChangeWhileInUseReloadsThenPersists() async throws {
+        SpeechEnginePreference.cohere.save(to: defaults)
+        let client = MockSTTClient()
+        let vm = makeViewModel(cohereCached: { true })
+        vm.configure(speechEngineSwitcher: client)
+        vm.downloadedCohereVariants = [.march2026, .transcribe2Nano]
+
+        vm.cohereModelVariant = .transcribe2Nano
+        XCTAssertTrue(vm.speechEngineSwitching)
+        XCTAssertTrue(vm.isCohereVariantSwitch)
+        XCTAssertEqual(vm.speechEngineSwitchTarget, .cohere)
+
+        try await waitUntil { !vm.speechEngineSwitching }
+        let switches = await client.cohereModelVariantSwitches
+        XCTAssertEqual(switches, [.transcribe2Nano])
+        XCTAssertEqual(persistedCohereVariant(), .transcribe2Nano)
+        XCTAssertFalse(vm.isCohereVariantSwitch)
+        XCTAssertNil(vm.speechEngineError)
+    }
+
+    func testCohereVariantChangeRevertsWhenTheRuntimeFails() async throws {
+        SpeechEnginePreference.cohere.save(to: defaults)
+        let client = MockSTTClient()
+        await client.setCohereModelVariantSwitchError(STTError.engineBusy)
+        let vm = makeViewModel(cohereCached: { true })
+        vm.configure(speechEngineSwitcher: client)
+        vm.downloadedCohereVariants = Set(CohereModelVariant.allCases)
+
+        vm.cohereModelVariant = .transcribe2Nano
+        try await waitUntil { !vm.speechEngineSwitching }
+
+        XCTAssertEqual(vm.cohereModelVariant, .march2026)
+        XCTAssertEqual(persistedCohereVariant(), .march2026)
+        XCTAssertEqual(vm.speechEngineError, STTError.engineBusy.localizedDescription)
+    }
+
+    func testDeleteCohereVariantRemovesOtherCheckpointsButProtectsTheInUseOne() async throws {
+        SpeechEnginePreference.cohere.save(to: defaults)
+        let recorder = CohereVariantDeleteRecorder()
+        let vm = makeViewModel(
+            cohereCached: { true },
+            deleteCohereVariant: { recorder.record($0) }
+        )
+        vm.downloadedCohereVariants = [.march2026, .transcribe2Nano]
+        vm.cohereModelStatus = .notLoaded
+
+        vm.deleteCohereVariant(.march2026)
+        XCTAssertFalse(vm.cohereDeleting)
+
+        vm.deleteCohereVariant(.transcribe2Nano)
+        XCTAssertTrue(vm.cohereDeleting)
+        XCTAssertFalse(vm.downloadedCohereVariants.contains(.transcribe2Nano))
+        // The selected checkpoint's row is untouched by another's delete.
+        XCTAssertEqual(vm.cohereModelStatus, .notLoaded)
+
+        try await waitUntil { !vm.cohereDeleting }
+        XCTAssertEqual(recorder.deleted, [.transcribe2Nano])
+    }
+
+    func testDownloadCohereVariantIsGatedOnThatCheckpointsMemoryFloor() {
+        let vm = makeViewModel(physicalMemoryBytes: { 8 * self.gib })
+        XCTAssertEqual(vm.cohereModelVariant, .transcribe2Nano)
+
+        vm.downloadCohereModel(variant: .transcribe2)
+
+        XCTAssertFalse(vm.cohereDownloading)
+        XCTAssertNil(vm.cohereDownloadingVariant)
+        XCTAssertEqual(vm.speechEngineError, EngineSettingsViewModel.cohereInsufficientMemoryMessage(for: .transcribe2))
+    }
+
+    func testCohereStatusDetailNamesTheSelectedCheckpoint() async throws {
+        SpeechEnginePreference.saveCohereModelVariant(.transcribe2Nano, defaults: defaults)
+        let vm = makeViewModel(cohereVariantCached: { $0 == .transcribe2Nano })
+
+        vm.refreshModelStatus()
+        try await waitForModelStatusRefreshToFinish(vm)
+
+        XCTAssertEqual(vm.downloadedCohereVariants, [.transcribe2Nano])
+        XCTAssertEqual(vm.cohereModelStatus, .notLoaded)
+        XCTAssertEqual(
+            vm.cohereModelStatusDetail,
+            "Cohere Transcribe 2.0 Nano · Installed locally, loads when selected."
+        )
     }
 
     // MARK: - Cohere memory gate
 
     func testCohereMemoryThresholdMatchesCapabilityRegistry() throws {
         let registryMinimumMemoryBytes = try XCTUnwrap(
-            SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+            SpeechEngineCapabilityRegistry.capabilities(for: SpeechEngineVariantKey.cohere(.march2026))
                 .modelLifecycle.minimumMemoryBytes
         )
         XCTAssertEqual(
@@ -525,6 +679,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
 
     func testCohereMeetsMemoryRequirementReflectsInstalledMemory() {
         let gib: UInt64 = 1024 * 1024 * 1024
+        SpeechEnginePreference.saveCohereModelVariant(.march2026, defaults: defaults)
         XCTAssertFalse(makeViewModel(physicalMemoryBytes: { 8 * gib }).cohereMeetsMemoryRequirement)
         XCTAssertFalse(makeViewModel(physicalMemoryBytes: { 15 * gib }).cohereMeetsMemoryRequirement)
         XCTAssertTrue(makeViewModel(physicalMemoryBytes: { 16 * gib }).cohereMeetsMemoryRequirement)
@@ -532,6 +687,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
     }
 
     func testDownloadCohereModelIsBlockedBelowMemoryThreshold() {
+        SpeechEnginePreference.saveCohereModelVariant(.march2026, defaults: defaults)
         let vm = makeViewModel(physicalMemoryBytes: { 8 * 1024 * 1024 * 1024 })
         vm.downloadCohereModel()
         XCTAssertFalse(vm.cohereDownloading)
@@ -540,6 +696,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
 
     func testConfirmPendingSwitchBlocksCohereBelowMemoryThreshold() {
         // Model is present, so only the memory gate can block the switch.
+        SpeechEnginePreference.saveCohereModelVariant(.march2026, defaults: defaults)
         let vm = makeViewModel(cohereCached: { true }, physicalMemoryBytes: { 8 * 1024 * 1024 * 1024 })
         vm.cohereModelStatus = .notLoaded
         vm.requestSpeechEngineSwitchConfirmation(to: .cohere)
@@ -656,7 +813,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.cohereModelStatus, .notLoaded)
         XCTAssertEqual(
             vm.cohereModelStatusDetail,
-            "Cohere Transcribe · Installed locally, loads when selected."
+            "Cohere Transcribe 03-2026 · Installed locally, loads when selected."
         )
     }
 
@@ -670,7 +827,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.cohereModelStatus, .notDownloaded)
         XCTAssertEqual(
             vm.cohereModelStatusDetail,
-            "Cohere Transcribe · Needs download before use."
+            "Cohere Transcribe 03-2026 · Needs download before use."
         )
     }
 
@@ -768,7 +925,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
         vm.refreshModelStatus()
 
         try await waitUntil { vm.cohereModelStatus == .ready }
-        XCTAssertEqual(vm.cohereModelStatusDetail, "Cohere Transcribe · Loaded in memory.")
+        XCTAssertEqual(vm.cohereModelStatusDetail, "Cohere Transcribe 03-2026 · Loaded in memory.")
     }
 
     func testDeleteCohereModelUsesInjectedDeleterAndRefreshesStatus() async throws {
@@ -786,7 +943,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
 
         try await waitUntil { recorder.deleteCount == 1 && vm.cohereModelStatus == .notDownloaded }
         XCTAssertFalse(vm.isCohereModelDownloaded)
-        XCTAssertEqual(vm.cohereModelStatusDetail, "Cohere Transcribe · Needs download before use.")
+        XCTAssertEqual(vm.cohereModelStatusDetail, "Cohere Transcribe 03-2026 · Needs download before use.")
     }
 
     func testDeleteCohereModelAllowsFailedPartialDownloadCleanup() async throws {
@@ -806,7 +963,7 @@ final class EngineSettingsViewModelTests: XCTestCase {
 
         try await waitUntil { recorder.deleteCount == 1 && vm.cohereModelStatus == .notDownloaded }
         XCTAssertFalse(vm.canDeleteCohereModel)
-        XCTAssertEqual(vm.cohereModelStatusDetail, "Cohere Transcribe · Needs download before use.")
+        XCTAssertEqual(vm.cohereModelStatusDetail, "Cohere Transcribe 03-2026 · Needs download before use.")
     }
 
     func testDeleteCohereModelBlocksConcurrentDeleteAndDownloadUntilDiskWorkFinishes() async throws {
@@ -1113,6 +1270,9 @@ private final class BlockingCohereDiskStateRecorder: @unchecked Sendable {
     private let directoryExists: Bool
     private var cacheCheckCount = 0
     private var directoryCheckCount = 0
+    /// Once released, later checks (one per Cohere checkpoint) pass straight
+    /// through instead of each waiting out the timeout.
+    private var released = false
 
     init(cached: Bool, cacheDirectoryExists: Bool) {
         self.cached = cached
@@ -1132,14 +1292,20 @@ private final class BlockingCohereDiskStateRecorder: @unchecked Sendable {
     }
 
     func release() {
+        lock.lock()
+        released = true
+        lock.unlock()
         releaseSemaphore.signal()
     }
 
     func isCached() -> Bool {
         lock.lock()
         cacheCheckCount += 1
+        let alreadyReleased = released
         lock.unlock()
-        _ = releaseSemaphore.wait(timeout: .now() + 1)
+        if !alreadyReleased {
+            _ = releaseSemaphore.wait(timeout: .now() + 1)
+        }
         return cached
     }
 
@@ -1189,5 +1355,23 @@ private final class BlockingCohereDeleteRecorder: @unchecked Sendable {
 
     func finishDelete() {
         releaseSemaphore.signal()
+    }
+}
+
+private final class CohereVariantDeleteRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var deletedVariants: [CohereModelVariant] = []
+
+    var deleted: [CohereModelVariant] {
+        lock.lock()
+        defer { lock.unlock() }
+        return deletedVariants
+    }
+
+    func record(_ variant: CohereModelVariant) -> Bool {
+        lock.lock()
+        deletedVariants.append(variant)
+        lock.unlock()
+        return true
     }
 }
