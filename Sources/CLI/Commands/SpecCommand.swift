@@ -360,6 +360,9 @@ private extension CLISpecCommand {
                     "--nemotron-model", valueName: "app-default|multilingual-1120ms|english-1120ms",
                     summary: "Nemotron Beta build for this run; ignored for Parakeet, Cohere, and Whisper."),
                 CLISpecParameter.option(
+                    "--cohere-model", valueName: "app-default|03-2026|2.0-nano|2.0",
+                    summary: "Cohere model for this run; 2.0-nano and 2.0 return word timestamps. Ignored for Parakeet, Nemotron, and Whisper."),
+                CLISpecParameter.option(
                     "--downloaded-audio", valueName: "app-default|keep|delete",
                     summary: "Downloaded media retention policy."),
                 CLISpecParameter.option(
@@ -416,6 +419,9 @@ private extension CLISpecCommand {
                 CLISpecParameter.option(
                     "--nemotron-model", valueName: "app-default|multilingual-1120ms|english-1120ms",
                     summary: "Nemotron Beta build for this rerun; ignored for Parakeet, Cohere, and Whisper."),
+                CLISpecParameter.option(
+                    "--cohere-model", valueName: "app-default|03-2026|2.0-nano|2.0",
+                    summary: "Cohere model for this rerun; 2.0-nano and 2.0 return word timestamps. Ignored for Parakeet, Nemotron, and Whisper."),
                 CLISpecParameter.option(
                     "--speaker-detection", valueName: "app-default|on|off",
                     summary:
@@ -530,7 +536,7 @@ private extension CLISpecCommand {
                 .argument(
                     "key",
                     summary:
-                        "Configuration key, such as speech-engine, parakeet-model, nemotron-model, nemotron-language, whisper-language, cohere-language, voice-return-enabled, voice-return-triggers, meeting-artifacts-folder, or meeting-hook-timeout."
+                        "Configuration key, such as speech-engine, parakeet-model, nemotron-model, nemotron-language, whisper-language, cohere-language, cohere-model, voice-return-enabled, voice-return-triggers, meeting-artifacts-folder, or meeting-hook-timeout."
                 )
             ],
             output: "Configuration value."

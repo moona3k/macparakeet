@@ -4,13 +4,13 @@ public enum SpeechEngineVariantKey: Hashable, Sendable, CustomStringConvertible 
     case parakeet(ParakeetModelVariant)
     case nemotron(NemotronModelVariant)
     case whisper(WhisperModelVariant)
-    case cohere
+    case cohere(CohereModelVariant)
 
     public static var allCases: [SpeechEngineVariantKey] {
         ParakeetModelVariant.allCases.map(SpeechEngineVariantKey.parakeet)
             + NemotronModelVariant.allCases.map(SpeechEngineVariantKey.nemotron)
             + WhisperModelVariant.allCases.map(SpeechEngineVariantKey.whisper)
-            + [.cohere]
+            + CohereModelVariant.allCases.map(SpeechEngineVariantKey.cohere)
     }
 
     public var engine: SpeechEnginePreference {
@@ -34,8 +34,8 @@ public enum SpeechEngineVariantKey: Hashable, Sendable, CustomStringConvertible 
             variant.rawValue
         case .whisper(let variant):
             variant.rawValue
-        case .cohere:
-            nil
+        case .cohere(let variant):
+            variant.rawValue
         }
     }
 
@@ -93,7 +93,7 @@ public struct SpeechEngineLanguagePolicy: Equatable, Sendable {
 public enum SpeechEngineTelemetryVariant: Equatable, Sendable {
     case none
     case fixed(String)
-    case cohereComputePolicy
+    case cohereComputePolicy(CohereModelVariant)
 
     public func value(defaults: UserDefaults = .standard) -> String? {
         switch self {
@@ -101,8 +101,10 @@ public enum SpeechEngineTelemetryVariant: Equatable, Sendable {
             nil
         case .fixed(let value):
             value
-        case .cohereComputePolicy:
-            CohereTranscribeEngine.ComputePolicy.current(defaults: defaults).rawValue
+        case .cohereComputePolicy(let variant):
+            variant.telemetryVariantID(
+                computePolicy: CohereTranscribeEngine.ComputePolicy.current(defaults: defaults)
+            )
         }
     }
 }
@@ -130,12 +132,33 @@ public struct SpeechEngineCapabilities: Equatable, Sendable {
     public let supportsCustomVocabulary: Bool
     public let modelLifecycle: SpeechEngineModelLifecycle
     public let telemetryIdentity: SpeechEngineTelemetryIdentity
+    /// Whether meeting preview chunks may be routed to this engine. Preview
+    /// segmentation requires word timings, so this defaults to
+    /// ``providesWordTimestamps``. Cohere Transcribe 2.0 is the first engine
+    /// where they diverge: it returns word timings but stays batch-only, so
+    /// its rows opt out explicitly.
+    public let supportsMeetingLivePreview: Bool
 
-    /// Whether the current meeting preview pipeline can render this engine's
-    /// chunk results. Preview segmentation requires word timings today, so keep
-    /// one source of truth until an engine makes these capabilities diverge.
-    public var supportsMeetingLivePreview: Bool {
-        providesWordTimestamps
+    public init(
+        key: SpeechEngineVariantKey,
+        supportsNativeLiveDictation: Bool,
+        supportsTailPreview: Bool,
+        providesWordTimestamps: Bool,
+        supportedLanguages: SpeechEngineLanguagePolicy,
+        supportsCustomVocabulary: Bool,
+        modelLifecycle: SpeechEngineModelLifecycle,
+        telemetryIdentity: SpeechEngineTelemetryIdentity,
+        supportsMeetingLivePreview: Bool? = nil
+    ) {
+        self.key = key
+        self.supportsNativeLiveDictation = supportsNativeLiveDictation
+        self.supportsTailPreview = supportsTailPreview
+        self.providesWordTimestamps = providesWordTimestamps
+        self.supportedLanguages = supportedLanguages
+        self.supportsCustomVocabulary = supportsCustomVocabulary
+        self.modelLifecycle = modelLifecycle
+        self.telemetryIdentity = telemetryIdentity
+        self.supportsMeetingLivePreview = supportsMeetingLivePreview ?? providesWordTimestamps
     }
 }
 
@@ -164,10 +187,21 @@ public struct SpeechEngineMemoryRequirementStatus: Equatable, Sendable {
 }
 
 public enum SpeechEngineCapabilityRegistry {
+    /// Memory floor for the 2B Cohere checkpoints (03-2026 INT8, 2.0 FP16).
     public static let cohereMinimumMemoryBytes: UInt64 = 16 * 1024 * 1024 * 1024
+    /// Memory floor for the 450M 2.0 Nano checkpoint (INT8 encoder of about
+    /// 400 MB, FP16 decoder of about 75 MB).
+    public static let cohereNanoMinimumMemoryBytes: UInt64 = 8 * 1024 * 1024 * 1024
+
+    public static func cohereMinimumMemoryBytes(for variant: CohereModelVariant) -> UInt64 {
+        switch variant {
+        case .march2026, .transcribe2: cohereMinimumMemoryBytes
+        case .transcribe2Nano: cohereNanoMinimumMemoryBytes
+        }
+    }
 
     public static let all: [SpeechEngineCapabilities] =
-        makeParakeetRows() + makeNemotronRows() + makeWhisperRows() + [cohereRow()]
+        makeParakeetRows() + makeNemotronRows() + makeWhisperRows() + makeCohereRows()
 
     private static let table = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
 
@@ -206,7 +240,8 @@ public enum SpeechEngineCapabilityRegistry {
         for engine: SpeechEnginePreference,
         parakeetModelVariant: ParakeetModelVariant = SpeechEnginePreference.defaultParakeetModelVariant,
         nemotronModelVariant: NemotronModelVariant = SpeechEnginePreference.defaultNemotronModelVariant,
-        whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant
+        whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
     ) -> SpeechEngineVariantKey? {
         switch engine {
         case .parakeet:
@@ -216,7 +251,7 @@ public enum SpeechEngineCapabilityRegistry {
         case .whisper:
             WhisperModelVariant.normalize(whisperModelVariant).map(SpeechEngineVariantKey.whisper)
         case .cohere:
-            .cohere
+            .cohere(cohereModelVariant)
         }
     }
 
@@ -224,13 +259,15 @@ public enum SpeechEngineCapabilityRegistry {
         for engine: SpeechEnginePreference,
         parakeetModelVariant: ParakeetModelVariant = SpeechEnginePreference.defaultParakeetModelVariant,
         nemotronModelVariant: NemotronModelVariant = SpeechEnginePreference.defaultNemotronModelVariant,
-        whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant
+        whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
     ) -> SpeechEngineCapabilities? {
         guard let key = variantKey(
             for: engine,
             parakeetModelVariant: parakeetModelVariant,
             nemotronModelVariant: nemotronModelVariant,
-            whisperModelVariant: whisperModelVariant
+            whisperModelVariant: whisperModelVariant,
+            cohereModelVariant: cohereModelVariant
         ) else {
             return nil
         }
@@ -242,13 +279,15 @@ public enum SpeechEngineCapabilityRegistry {
         parakeetModelVariant: ParakeetModelVariant = SpeechEnginePreference.defaultParakeetModelVariant,
         nemotronModelVariant: NemotronModelVariant = SpeechEnginePreference.defaultNemotronModelVariant,
         whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> SpeechEngineMemoryRequirementStatus? {
         guard let key = variantKey(
             for: engine,
             parakeetModelVariant: parakeetModelVariant,
             nemotronModelVariant: nemotronModelVariant,
-            whisperModelVariant: whisperModelVariant
+            whisperModelVariant: whisperModelVariant,
+            cohereModelVariant: cohereModelVariant
         ) else {
             return nil
         }
@@ -260,6 +299,7 @@ public enum SpeechEngineCapabilityRegistry {
         parakeetModelVariant: ParakeetModelVariant = SpeechEnginePreference.defaultParakeetModelVariant,
         nemotronModelVariant: NemotronModelVariant = SpeechEnginePreference.defaultNemotronModelVariant,
         whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> Bool {
         memoryRequirementStatus(
@@ -267,6 +307,7 @@ public enum SpeechEngineCapabilityRegistry {
             parakeetModelVariant: parakeetModelVariant,
             nemotronModelVariant: nemotronModelVariant,
             whisperModelVariant: whisperModelVariant,
+            cohereModelVariant: cohereModelVariant,
             physicalMemoryBytes: physicalMemoryBytes
         )?.isSatisfied ?? true
     }
@@ -350,29 +391,34 @@ public enum SpeechEngineCapabilityRegistry {
         }
     }
 
-    private static func cohereRow() -> SpeechEngineCapabilities {
-        SpeechEngineCapabilities(
-            key: .cohere,
-            supportsNativeLiveDictation: false,
-            supportsTailPreview: false,
-            providesWordTimestamps: false,
-            supportedLanguages: .selectable(
-                defaultLanguage: "en",
-                supportedLanguageCodes: CohereTranscribeEngine.supportedLanguages.map(\.code)
-            ),
-            supportsCustomVocabulary: false,
-            modelLifecycle: SpeechEngineModelLifecycle(
-                modelName: "Cohere Transcribe",
-                variantID: nil,
-                selectableVariantIDs: [],
-                approximateDownloadSize: "~2.1 GB",
-                isUserDeletable: true,
-                minimumMemoryBytes: cohereMinimumMemoryBytes
-            ),
-            telemetryIdentity: SpeechEngineTelemetryIdentity(
-                modelKind: .cohereSTT,
-                engineVariant: .cohereComputePolicy
+    private static func makeCohereRows() -> [SpeechEngineCapabilities] {
+        CohereModelVariant.allCases.map { variant in
+            SpeechEngineCapabilities(
+                key: .cohere(variant),
+                supportsNativeLiveDictation: false,
+                supportsTailPreview: false,
+                providesWordTimestamps: variant.providesWordTimestamps,
+                supportedLanguages: .selectable(
+                    defaultLanguage: "en",
+                    supportedLanguageCodes: CohereTranscribeEngine.supportedLanguages.map(\.code)
+                ),
+                supportsCustomVocabulary: false,
+                modelLifecycle: SpeechEngineModelLifecycle(
+                    modelName: variant.modelName,
+                    variantID: variant.rawValue,
+                    selectableVariantIDs: CohereModelVariant.allCases.map(\.rawValue),
+                    approximateDownloadSize: variant.approximateDownloadSize,
+                    isUserDeletable: true,
+                    minimumMemoryBytes: cohereMinimumMemoryBytes(for: variant)
+                ),
+                telemetryIdentity: SpeechEngineTelemetryIdentity(
+                    modelKind: .cohereSTT,
+                    engineVariant: .cohereComputePolicy(variant)
+                ),
+                // Batch-only on every checkpoint: 2.0's word timings feed
+                // final transcripts, never meeting preview chunks.
+                supportsMeetingLivePreview: false
             )
-        )
+        }
     }
 }

@@ -377,7 +377,7 @@ final class TranscribeCommandTests: XCTestCase {
 
         XCTAssertThrowsError(try TranscribeCommand.validateCohereLanguageOverride("auto", speechEngine: selection)) { error in
             let message = String(describing: error)
-            let supportedCodes = SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+            let supportedCodes = SpeechEngineCapabilityRegistry.capabilities(for: SpeechEngineVariantKey.cohere(.march2026))
                 .supportedLanguages.supportedLanguageCodes ?? []
             let supported = supportedCodes.joined(separator: ", ")
             XCTAssertTrue(message.contains("Cohere has no auto-detect"), message)

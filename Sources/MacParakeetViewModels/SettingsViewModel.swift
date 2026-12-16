@@ -1029,8 +1029,8 @@ public final class SettingsViewModel {
         nemotronModelVariantCached: @escaping @Sendable (NemotronModelVariant, String?) -> Bool = {
             STTRuntime.isNemotronModelCached(modelVariant: $0, language: $1)
         },
-        cohereModelCached: @escaping @Sendable () -> Bool = {
-            CohereTranscribeEngine.isModelCached()
+        cohereModelCached: @escaping @Sendable (CohereModelVariant) -> Bool = {
+            CohereTranscribeEngine.isModelCached(variant: $0)
         },
         deleteParakeetModelOnDisk: @escaping @Sendable (ParakeetModelVariant) -> Bool = {
             if $0 == .orukeet { return OrukeetModelStore.delete() }

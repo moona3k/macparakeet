@@ -36,6 +36,7 @@ final class ConfigCommandTests: XCTestCase {
             "nemotron-language",
             "whisper-language",
             "cohere-language",
+            "cohere-model",
             "speaker-detection",
             "meeting-speaker-detection",
             "custom-vocabulary-boosting",

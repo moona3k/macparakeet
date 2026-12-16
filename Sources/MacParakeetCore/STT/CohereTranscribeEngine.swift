@@ -4,11 +4,19 @@ import FluidAudio
 import Foundation
 import os
 
-/// Wraps FluidAudio's `CoherePipeline` (Cohere Transcribe 03-2026, a 2B
-/// Conformer encoder + lightweight Transformer decoder converted to Core ML by
-/// Fluid Inference). Cohere is a **batch, record-then-transcribe** engine: it
-/// has no streaming/partial path and emits no word timestamps, so it does not
-/// conform to ``NativeLiveDictating`` and `STTResult.words` is always empty.
+/// Wraps FluidAudio's `CoherePipeline` (Cohere Transcribe, Conformer encoder +
+/// lightweight Transformer decoder converted to Core ML by Fluid Inference).
+/// One engine instance serves one ``CohereModelVariant``, chosen at
+/// construction:
+/// - **03-2026** (default): 2B, INT8 encoder, the 108-slot v2 decoder and
+///   MacParakeet's own truncation chunking. No word timestamps, so
+///   `STTResult.words` is empty.
+/// - **2.0 Nano** (450M, INT8) and **2.0** (2B, FP16): the 256-slot v4 decoder,
+///   FluidAudio's `transcribeLong` windowing, and word timings from the
+///   checkpoint's alignment head in `STTResult.words`.
+///
+/// Every variant is a **batch, record-then-transcribe** engine: it has no
+/// streaming/partial path, so it does not conform to ``NativeLiveDictating``.
 ///
 /// ## Compute policy
 /// The big INT8 encoder behaves very differently per Core ML backend:
@@ -65,6 +73,9 @@ public actor CohereTranscribeEngine: STTTranscribing {
 
     private let logger = Logger(subsystem: "com.macparakeet.core", category: "CohereTranscribeEngine")
 
+    /// The checkpoint this engine loads. Fixed for the engine's lifetime; the
+    /// runtime builds a new engine to switch checkpoints.
+    public nonisolated let modelVariant: CohereModelVariant
     private let computePolicy: ComputePolicy
     /// Default transcription language. Cohere requires the language up front
     /// (no auto-detect); English is the Phase-1 default. A per-call override is
@@ -83,9 +94,11 @@ public actor CohereTranscribeEngine: STTTranscribing {
     private var activeLoadID: UUID?
 
     public init(
+        modelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         computePolicy: ComputePolicy = .ane,
         defaultLanguage: CohereAsrConfig.Language = .english
     ) {
+        self.modelVariant = modelVariant
         self.computePolicy = computePolicy
         self.defaultLanguage = defaultLanguage
     }
@@ -95,7 +108,12 @@ public actor CohereTranscribeEngine: STTTranscribing {
     /// `CohereAsrConfig.Language`). Unknown or empty codes fall back to English,
     /// matching the no-auto-detect Phase-1 default. The code becomes the engine's
     /// default language for the no-`language:` `transcribe(audioPath:job:)` path.
-    public init(computePolicy: ComputePolicy = .ane, defaultLanguageCode: String?) {
+    public init(
+        modelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
+        computePolicy: ComputePolicy = .ane,
+        defaultLanguageCode: String?
+    ) {
+        self.modelVariant = modelVariant
         self.computePolicy = computePolicy
         self.defaultLanguage = Self.cohereLanguage(defaultLanguageCode) ?? .english
     }
@@ -156,23 +174,47 @@ public actor CohereTranscribeEngine: STTTranscribing {
             try Task.checkCancellation()
 
             let resolvedLanguage = Self.cohereLanguage(language) ?? defaultLanguage
-            let text = try await transcribeGuardingTruncation(
-                samples: samples, models: models, language: resolvedLanguage)
-            onProgress?(100, 100)
+            switch modelVariant {
+            case .march2026:
+                let text = try await transcribeGuardingTruncation(
+                    samples: samples, models: models, language: resolvedLanguage)
+                onProgress?(100, 100)
 
-            // Cohere ASR exposes no word timestamps or per-word confidence, so
-            // `words` is intentionally empty. Meeting speaker-diarization,
-            // word-level timing, and the live preview are all word-driven, so a
-            // meeting transcribed by Cohere degrades to a plain-text transcript
-            // (same graceful path Nemotron already uses); Parakeet remains the
-            // choice when speaker-labeled, timestamped meetings are wanted.
-            return STTResult(
-                text: text,
-                words: [],
-                language: resolvedLanguage.rawValue,
-                engine: .cohere,
-                engineVariant: computePolicy.rawValue
-            )
+                // 03-2026 exposes no word timestamps or per-word confidence, so
+                // `words` is intentionally empty. Meeting speaker-diarization
+                // and word-level timing are word-driven, so a meeting
+                // transcribed by 03-2026 degrades to a plain-text transcript
+                // (same graceful path Nemotron already uses). The stored
+                // variant stays the compute policy, as before the 2.0 models.
+                return STTResult(
+                    text: text,
+                    words: [],
+                    language: resolvedLanguage.rawValue,
+                    engine: .cohere,
+                    engineVariant: computePolicy.rawValue
+                )
+            case .transcribe2Nano, .transcribe2:
+                let result = try await transcribeLongWithInferenceGate(
+                    audio: samples, models: models, language: resolvedLanguage)
+                onProgress?(100, 100)
+                if result.cappedWindows > 0 {
+                    logger.warning(
+                        "cohere_capped_windows count=\(result.cappedWindows, privacy: .public) variant=\(self.modelVariant.rawValue, privacy: .public)"
+                    )
+                }
+                if let alignmentError = result.alignmentError {
+                    logger.notice(
+                        "cohere_alignment_partial detail=\(alignmentError, privacy: .private)"
+                    )
+                }
+                return STTResult(
+                    text: result.text,
+                    words: Self.timestampedWords(from: result),
+                    language: resolvedLanguage.rawValue,
+                    engine: .cohere,
+                    engineVariant: modelVariant.telemetryVariantID(computePolicy: computePolicy)
+                )
+            }
         } catch {
             throw try Self.mapTranscriptionError(error)
         }
@@ -317,6 +359,64 @@ public actor CohereTranscribeEngine: STTTranscribing {
         return try await ANEInferenceGate.shared.withExclusiveAccess {
             try await pipeline.transcribe(audio: audio, models: models, language: language)
         }
+    }
+
+    /// 2.0 path: FluidAudio's `transcribeLong` decodes audio of any length
+    /// (one window up to 35 s, otherwise 35 s windows stitched at the longest
+    /// common token run, or pause-aligned chunks for Japanese and Chinese) and
+    /// keeps each window's word timings on the input's clock. The 256-slot v4
+    /// decoder holds up to 251 output tokens per window, so MacParakeet's
+    /// 108-slot truncation chunking is not needed; windows that still exhaust
+    /// the budget are reported in `cappedWindows`.
+    private func transcribeLongWithInferenceGate(
+        audio: [Float],
+        models: CoherePipeline.LoadedModels,
+        language: CohereAsrConfig.Language
+    ) async throws -> CoherePipeline.TranscriptionResult {
+        let pipeline = self.pipeline
+        return try await ANEInferenceGate.shared.withExclusiveAccess {
+            try await pipeline.transcribeLong(audio: audio, models: models, language: language)
+        }
+    }
+
+    /// Maps the 2.0 alignment output to MacParakeet words. `tokenTimings`
+    /// carries the same words as `wordTimings` (with a leading `▁`) plus each
+    /// word's mean CTC posterior, so it is preferred for confidence; without it
+    /// the words get 0 ("no score"). Empty when the alignment head did not run.
+    /// FluidAudio 0.18.7 reports a posterior of 0 for every word on the
+    /// checkpoints tested so far; it is passed through unchanged.
+    nonisolated static func timestampedWords(
+        from result: CoherePipeline.TranscriptionResult
+    ) -> [TimestampedWord] {
+        if let tokenTimings = result.tokenTimings, !tokenTimings.isEmpty {
+            return tokenTimings.compactMap { timing in
+                let word = timing.token.hasPrefix("▁") ? String(timing.token.dropFirst()) : timing.token
+                let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return TimestampedWord(
+                    word: trimmed,
+                    startMs: Self.milliseconds(timing.startTime),
+                    endMs: Self.milliseconds(timing.endTime),
+                    confidence: Double(timing.confidence)
+                )
+            }
+        }
+        // Word timings carry no score; 0 marks "no score", as for the
+        // synthesized timings in `STTRuntime`.
+        return (result.wordTimings ?? []).compactMap { timing in
+            let trimmed = timing.word.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return TimestampedWord(
+                word: trimmed,
+                startMs: Self.milliseconds(timing.startTime),
+                endMs: Self.milliseconds(timing.endTime),
+                confidence: 0
+            )
+        }
+    }
+
+    private nonisolated static func milliseconds(_ seconds: TimeInterval) -> Int {
+        max(0, Int((seconds * 1000).rounded()))
     }
 
     /// Joins two transcript fragments produced from overlapping audio windows by
@@ -668,16 +768,20 @@ public actor CohereTranscribeEngine: STTTranscribing {
             }
         }
         try Task.checkCancellation()
-        let dir = Self.defaultCacheRoot()
-        try Self.requireModelCached(cacheRoot: dir)
+        let dir = Self.defaultCacheRoot(for: modelVariant)
+        try Self.requireModelCached(cacheRoot: dir, variant: modelVariant)
         try Task.checkCancellation()
-        onProgress?("Loading Cohere model with Core ML...")
+        onProgress?("Loading \(modelVariant.modelName) with Core ML...")
         try Task.checkCancellation()
+        // The 2.0 checkpoints also load their word-timestamp heads
+        // (`wordTimestamps` defaults on; FluidAudio ignores it for 03-2026).
+        // The heads are FP32 and stay on FluidAudio's default `.cpuAndGPU`.
         let loaded = try await CoherePipeline.loadModels(
             encoderDir: dir,
             decoderDir: dir,
             vocabDir: dir,
-            decoderVariant: .v2,
+            model: modelVariant.fluidAudioModel,
+            decoderVariant: modelVariant.decoderVariant,
             computeUnits: computePolicy.computeUnits
         )
         try Task.checkCancellation()
@@ -703,8 +807,12 @@ public actor CohereTranscribeEngine: STTTranscribing {
         try Task.checkCancellation()
         guard activeLoadID == loadID else { throw CancellationError() }
         self.models = loaded
-        logger.notice("cohere_model_prepare_complete compute=\(self.computePolicy.rawValue, privacy: .public)")
-        AudioCaptureDiagnostics.append("cohere_model_prepare_complete compute=\(self.computePolicy.rawValue)")
+        logger.notice(
+            "cohere_model_prepare_complete variant=\(self.modelVariant.rawValue, privacy: .public) compute=\(self.computePolicy.rawValue, privacy: .public) word_timestamps=\(loaded.alignment != nil, privacy: .public)"
+        )
+        AudioCaptureDiagnostics.append(
+            "cohere_model_prepare_complete variant=\(self.modelVariant.rawValue) compute=\(self.computePolicy.rawValue) word_timestamps=\(loaded.alignment != nil)"
+        )
         onProgress?("Ready")
     }
 
@@ -716,33 +824,47 @@ public actor CohereTranscribeEngine: STTTranscribing {
         AppPaths.fluidAudioModelsDirURL
     }
 
-    /// `…/Models/cohere-transcribe/q8` — `ModelHub.download` strips the
-    /// repo's `q8` subPath prefix but `Repo.cohereTranscribeCoreml.folderName`
-    /// re-adds it, so the encoder, v2 decoder and `vocab.json` all land in this
-    /// single directory (which is what `CoherePipeline.loadModels` expects).
-    public nonisolated static func defaultCacheRoot() -> URL {
+    /// The variant's cache folder under the FluidAudio models base:
+    /// `cohere-transcribe/q8` (03-2026), `cohere-transcribe-2.0-nano/q8` and
+    /// `cohere-transcribe-2.0/f16`. `ModelHub.download` strips the repo's
+    /// precision subPath prefix but `Repo.folderName` re-adds it, so the
+    /// encoder, decoder, vocab (and for 2.0 the alignment head and tokenizer)
+    /// all land in this single directory, which is what
+    /// `CoherePipeline.loadModels` expects.
+    public nonisolated static func defaultCacheRoot(
+        for variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
+    ) -> URL {
         modelsBaseDirectory()
-            .appendingPathComponent(Repo.cohereTranscribeCoreml.folderName, isDirectory: true)
+            .appendingPathComponent(variant.repo.folderName, isDirectory: true)
     }
 
-    public nonisolated static func isModelCached() -> Bool {
-        isModelCached(cacheRoot: defaultCacheRoot())
+    public nonisolated static func isModelCached(
+        variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
+    ) -> Bool {
+        isModelCached(cacheRoot: defaultCacheRoot(for: variant), variant: variant)
     }
 
-    public nonisolated static func hasModelCacheDirectory() -> Bool {
-        hasModelCacheDirectory(cacheRoot: defaultCacheRoot())
+    /// Whether any Cohere checkpoint is downloaded.
+    public nonisolated static func isAnyModelCached() -> Bool {
+        CohereModelVariant.allCases.contains { isModelCached(variant: $0) }
     }
 
-    /// Cached only when the encoder bundle, the v2 decoder bundle, and the vocab
-    /// are all present — the exact inputs `CoherePipeline.loadModels` reads.
-    nonisolated static func isModelCached(cacheRoot: URL) -> Bool {
+    public nonisolated static func hasModelCacheDirectory(
+        variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
+    ) -> Bool {
+        hasModelCacheDirectory(cacheRoot: defaultCacheRoot(for: variant))
+    }
+
+    /// Cached only when every file `CoherePipeline.loadModels` reads for the
+    /// variant is present (``CohereModelVariant/requiredCacheFiles``).
+    nonisolated static func isModelCached(
+        cacheRoot: URL,
+        variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
+    ) -> Bool {
         let fileManager = FileManager.default
-        let encoder = cacheRoot.appendingPathComponent(ModelNames.CohereTranscribe.encoderCompiledFile)
-        let decoder = cacheRoot.appendingPathComponent(ModelNames.CohereTranscribe.decoderCacheExternalV2CompiledFile)
-        let vocab = cacheRoot.appendingPathComponent(ModelNames.CohereTranscribe.vocab)
-        return fileManager.fileExists(atPath: encoder.path)
-            && fileManager.fileExists(atPath: decoder.path)
-            && fileManager.fileExists(atPath: vocab.path)
+        return variant.requiredCacheFiles.allSatisfy { name in
+            fileManager.fileExists(atPath: cacheRoot.appendingPathComponent(name).path)
+        }
     }
 
     nonisolated static func hasModelCacheDirectory(cacheRoot: URL) -> Bool {
@@ -751,39 +873,46 @@ public actor CohereTranscribeEngine: STTTranscribing {
             && isDirectory.boolValue
     }
 
-    nonisolated static func requireModelCached(cacheRoot: URL = defaultCacheRoot()) throws {
-        guard isModelCached(cacheRoot: cacheRoot) else {
-            throw missingModelError()
+    nonisolated static func requireModelCached(
+        cacheRoot: URL? = nil,
+        variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
+    ) throws {
+        guard isModelCached(cacheRoot: cacheRoot ?? defaultCacheRoot(for: variant), variant: variant) else {
+            throw missingModelError(variant: variant)
         }
     }
 
-    private nonisolated static func missingModelError() -> STTError {
+    private nonisolated static func missingModelError(variant: CohereModelVariant) -> STTError {
         .engineStartFailed(
-            "Cohere Transcribe is not downloaded. Run `macparakeet-cli models download cohere-transcribe` first."
+            "\(variant.modelName) is not downloaded. Run `macparakeet-cli models download \(variant.cliModelID)` first."
         )
     }
 
-    /// Pre-fetches the model to its cache without loading it. A cached model is
-    /// a cheap no-op, mirroring `NemotronEnglishEngine.downloadModel`.
+    /// Pre-fetches the variant to its cache without loading it. A cached model
+    /// is a cheap no-op, mirroring `NemotronEnglishEngine.downloadModel`.
     @discardableResult
     public nonisolated static func downloadModel(
+        variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         onProgress: (@Sendable (String) -> Void)? = nil
     ) async throws -> URL {
-        let cacheRoot = defaultCacheRoot()
-        guard !isModelCached(cacheRoot: cacheRoot) else { return cacheRoot }
+        let cacheRoot = defaultCacheRoot(for: variant)
+        guard !isModelCached(cacheRoot: cacheRoot, variant: variant) else { return cacheRoot }
         onProgress?("Preparing Cohere model download...")
         let progressHandler = makeDownloadProgressHandler(onProgress)
         try await ModelHub.download(
-            .cohereTranscribeCoreml,
+            variant.repo,
             to: modelsBaseDirectory(),
+            variant: variant.downloadVariant,
             progressHandler: progressHandler
         )
         return cacheRoot
     }
 
     @discardableResult
-    public nonisolated static func deleteModel() -> Bool {
-        deleteModel(cacheRoot: defaultCacheRoot())
+    public nonisolated static func deleteModel(
+        variant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant
+    ) -> Bool {
+        deleteModel(cacheRoot: defaultCacheRoot(for: variant))
     }
 
     @discardableResult
@@ -795,9 +924,22 @@ public actor CohereTranscribeEngine: STTTranscribing {
         } catch {
             return false
         }
-        // Prune the now-empty `cohere-transcribe` parent if nothing else uses it.
+        // Prune the now-empty family parent (`cohere-transcribe`,
+        // `cohere-transcribe-2.0-nano`, …) if nothing else uses it.
         removeIfEmpty(cacheRoot.deletingLastPathComponent(), fileManager: fileManager)
         return !fileManager.fileExists(atPath: cacheRoot.path)
+    }
+
+    /// Removes every Cohere checkpoint's family folder (used by "clear model
+    /// cache"). Returns whether anything was removed.
+    @discardableResult
+    nonisolated static func deleteAllModels() -> Bool {
+        var removed = false
+        for variant in CohereModelVariant.allCases {
+            let family = defaultCacheRoot(for: variant).deletingLastPathComponent()
+            if deleteModel(cacheRoot: family) { removed = true }
+        }
+        return removed
     }
 
     private nonisolated static func removeIfEmpty(_ directory: URL, fileManager: FileManager) {

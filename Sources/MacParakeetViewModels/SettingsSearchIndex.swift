@@ -741,6 +741,19 @@ public enum SettingsSearchIndex {
             cardAnchor: "engine.selector"
         ),
         SettingsSearchEntry(
+            id: "engine.cohereVariant",
+            tab: .engine,
+            title: "Cohere Model",
+            subtitle: "Available when Cohere is the active engine.",
+            keywords: [
+                "cohere", "transcribe", "2.0", "nano", "03-2026", "checkpoint",
+                "word timestamps", "speaker labels", "model", "variant",
+            ],
+            // Same hidden-anchor rationale as the Nemotron Model entry: the
+            // Cohere Model card only renders when Cohere is in use.
+            cardAnchor: "engine.selector"
+        ),
+        SettingsSearchEntry(
             id: "engine.cohereModel",
             tab: .engine,
             title: "Cohere Performance",

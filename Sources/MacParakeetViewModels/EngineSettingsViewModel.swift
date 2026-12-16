@@ -44,6 +44,17 @@ public final class EngineSettingsViewModel {
             applyNemotronModelVariantChange(nemotronModelVariant)
         }
     }
+    /// Which Cohere Transcribe checkpoint is active (03-2026, 2.0 Nano or
+    /// 2.0). When either route uses Cohere, changing it live-reloads Cohere
+    /// and the target must already be downloaded; otherwise the choice is
+    /// saved for the next Cohere use. It never downloads; see
+    /// `applyCohereModelVariantChange` and `downloadCohereModel(variant:)`.
+    public var cohereModelVariant: CohereModelVariant {
+        didSet {
+            guard !isApplyingCohereVariantState else { return }
+            applyCohereModelVariantChange(cohereModelVariant)
+        }
+    }
     public var whisperDefaultLanguage: String {
         didSet {
             SpeechEnginePreference.saveWhisperDefaultLanguage(whisperDefaultLanguage, defaults: defaults)
@@ -100,6 +111,9 @@ public final class EngineSettingsViewModel {
     /// Nemotron counterpart of `isParakeetVariantSwitch` (multilingual ↔
     /// English build swap while Nemotron is already the active engine).
     public var isNemotronVariantSwitch = false
+    /// Cohere counterpart of `isNemotronVariantSwitch` (checkpoint swap while
+    /// a route already uses Cohere).
+    public var isCohereVariantSwitch = false
     public var speechEngineSwitchAvailability: SpeechEngineSwitchAvailability = .available
     public var speechEngineError: String?
     public var transcriptionSpeechEngineError: String?
@@ -112,6 +126,12 @@ public final class EngineSettingsViewModel {
     public var cohereModelStatus: LocalModelStatus = .unknown
     public var cohereModelStatusDetail: String = "Not checked yet."
     public var cohereDownloading = false
+    /// The checkpoint `cohereDownloading` refers to. Only one Cohere download
+    /// runs at a time, and it may be a checkpoint other than the selected one.
+    public var cohereDownloadingVariant: CohereModelVariant?
+    /// Latest progress message of the running Cohere download, whichever
+    /// checkpoint it is for.
+    public var cohereDownloadDetail: String?
     public var cohereDeleting = false
     public var cohereCacheDirectoryExists = false
     public var isNemotronModelAvailable: Bool {
@@ -123,22 +143,40 @@ public final class EngineSettingsViewModel {
     public var isCohereModelDownloaded: Bool {
         cohereModelStatus == .ready || cohereModelStatus == .notLoaded
     }
-    /// Cohere's CoreML model has a large runtime footprint; on a low-memory Mac
-    /// it risks an OS jetsam kill mid-transcription that no `catch` can recover.
-    /// Selecting Cohere or downloading its model is gated through the shared
-    /// capability-registry memory floor.
-    public static let cohereMinimumMemoryBytes: UInt64 = {
-        SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+    /// Cohere's CoreML models have a large runtime footprint; on a low-memory
+    /// Mac they risk an OS jetsam kill mid-transcription that no `catch` can
+    /// recover. Selecting Cohere, switching checkpoint, or downloading one is
+    /// gated through the shared capability-registry memory floor, which is
+    /// per checkpoint (2.0 Nano needs less than 03-2026 and 2.0).
+    public static func cohereMinimumMemoryBytes(for variant: CohereModelVariant) -> UInt64 {
+        SpeechEngineCapabilityRegistry.capabilities(for: .cohere(variant))
             .modelLifecycle.minimumMemoryBytes
-            ?? SpeechEngineCapabilityRegistry.cohereMinimumMemoryBytes
-    }()
+            ?? SpeechEngineCapabilityRegistry.cohereMinimumMemoryBytes(for: variant)
+    }
+    /// The 03-2026 floor, kept for callers that predate per-checkpoint floors.
+    public static let cohereMinimumMemoryBytes: UInt64 =
+        cohereMinimumMemoryBytes(for: SpeechEnginePreference.defaultCohereModelVariant)
+    public static func cohereInsufficientMemoryMessage(for variant: CohereModelVariant) -> String {
+        // Reuse the registry's wording; zero memory always fails the floor.
+        SpeechEngineCapabilityRegistry.memoryRequirementStatus(for: .cohere(variant), physicalMemoryBytes: 0)
+            .insufficientMemoryMessage ?? "\(variant.modelName) cannot run on this Mac."
+    }
+    /// The 03-2026 message, kept for callers that predate per-checkpoint floors.
     public static let cohereInsufficientMemoryMessage =
-        "Cohere Transcribe needs 16 GB of memory or more — this Mac has less."
+        cohereInsufficientMemoryMessage(for: SpeechEnginePreference.defaultCohereModelVariant)
+    /// Whether this Mac meets the selected checkpoint's memory floor.
     public var cohereMeetsMemoryRequirement: Bool {
+        cohereMeetsMemoryRequirement(for: cohereModelVariant)
+    }
+    public func cohereMeetsMemoryRequirement(for variant: CohereModelVariant) -> Bool {
         SpeechEngineCapabilityRegistry.satisfiesMemoryRequirement(
-            for: .cohere,
+            for: .cohere(variant),
             physicalMemoryBytes: physicalMemoryBytes()
         )
+    }
+    /// The memory message for the selected checkpoint.
+    public var selectedCohereInsufficientMemoryMessage: String {
+        Self.cohereInsufficientMemoryMessage(for: cohereModelVariant)
     }
     public var whisperModelVariant: WhisperModelVariant {
         WhisperModelVariant.normalize(SpeechEnginePreference.whisperModelVariant(defaults: defaults))
@@ -150,7 +188,7 @@ public final class EngineSettingsViewModel {
         case .ready, .notLoaded:
             return false
         case .checking:
-            return !cohereModelCached()
+            return !cohereModelCached(cohereModelVariant)
         case .unknown, .notDownloaded, .preparing, .repairing, .failed:
             return true
         }
@@ -202,6 +240,9 @@ public final class EngineSettingsViewModel {
     /// download badges in the Nemotron Model card; refreshed in
     /// `refreshModelStatus()`. Both builds can be installed independently.
     public var downloadedNemotronVariants: Set<NemotronModelVariant> = []
+    /// Which Cohere checkpoints are present on disk. Drives the per-checkpoint
+    /// badges in the Cohere Model card; refreshed in `refreshModelStatus()`.
+    public var downloadedCohereVariants: Set<CohereModelVariant> = []
 
     private var sttClient: STTClientProtocol?
     private var speechEngineSwitcher: SpeechEngineSwitching?
@@ -213,18 +254,19 @@ public final class EngineSettingsViewModel {
     private let launchCohereComputePolicy: CohereTranscribeEngine.ComputePolicy
     private let parakeetModelVariantCached: @Sendable (ParakeetModelVariant) -> Bool
     private let nemotronModelVariantCached: @Sendable (NemotronModelVariant, String?) -> Bool
-    private let cohereModelCached: @Sendable () -> Bool
-    private let cohereModelCacheDirectoryExistsOnDisk: @Sendable () -> Bool
+    private let cohereModelCached: @Sendable (CohereModelVariant) -> Bool
+    private let cohereModelCacheDirectoryExistsOnDisk: @Sendable (CohereModelVariant) -> Bool
     private let deleteParakeetModelOnDisk: @Sendable (ParakeetModelVariant) -> Bool
     private let deleteNemotronModelOnDisk: @Sendable (NemotronModelVariant, String?) -> Bool
     private let deleteWhisperModelOnDisk: @Sendable (String) -> Bool
-    private let deleteCohereModelOnDisk: @Sendable () -> Bool
+    private let deleteCohereModelOnDisk: @Sendable (CohereModelVariant) -> Bool
     /// Installed physical memory in bytes. Injected so the Cohere memory gate is
     /// testable on any host; defaults to this machine's RAM.
     private let physicalMemoryBytes: @Sendable () -> UInt64
     private var isApplyingSpeechEngineState = false
     private var isApplyingParakeetVariantState = false
     private var isApplyingNemotronVariantState = false
+    private var isApplyingCohereVariantState = false
     private var modelStatusRefreshGeneration = 0
     private var speechEngineSwitchGeneration = 0
     private var speechEngineSwitchStallWatchdogTask: Task<Void, Never>?
@@ -249,11 +291,11 @@ public final class EngineSettingsViewModel {
         nemotronModelVariantCached: @escaping @Sendable (NemotronModelVariant, String?) -> Bool = {
             STTRuntime.isNemotronModelCached(modelVariant: $0, language: $1)
         },
-        cohereModelCached: @escaping @Sendable () -> Bool = {
-            CohereTranscribeEngine.isModelCached()
+        cohereModelCached: @escaping @Sendable (CohereModelVariant) -> Bool = {
+            CohereTranscribeEngine.isModelCached(variant: $0)
         },
-        cohereModelCacheDirectoryExists: @escaping @Sendable () -> Bool = {
-            CohereTranscribeEngine.hasModelCacheDirectory()
+        cohereModelCacheDirectoryExists: @escaping @Sendable (CohereModelVariant) -> Bool = {
+            CohereTranscribeEngine.hasModelCacheDirectory(variant: $0)
         },
         deleteParakeetModelOnDisk: @escaping @Sendable (ParakeetModelVariant) -> Bool = {
             if $0 == .orukeet { return OrukeetModelStore.delete() }
@@ -267,8 +309,8 @@ public final class EngineSettingsViewModel {
         deleteWhisperModelOnDisk: @escaping @Sendable (String) -> Bool = {
             STTRuntime.deleteWhisperModel(variant: $0)
         },
-        deleteCohereModelOnDisk: @escaping @Sendable () -> Bool = {
-            CohereTranscribeEngine.deleteModel()
+        deleteCohereModelOnDisk: @escaping @Sendable (CohereModelVariant) -> Bool = {
+            CohereTranscribeEngine.deleteModel(variant: $0)
         },
         physicalMemoryBytes: @escaping @Sendable () -> UInt64 = {
             ProcessInfo.processInfo.physicalMemory
@@ -290,6 +332,10 @@ public final class EngineSettingsViewModel {
             SpeechEnginePreference.hasFinalTranscriptionOverride(defaults: defaults)
         parakeetModelVariant = SpeechEnginePreference.parakeetModelVariant(defaults: defaults)
         nemotronModelVariant = SpeechEnginePreference.nemotronModelVariant(defaults: defaults)
+        cohereModelVariant = SpeechEnginePreference.cohereModelVariant(
+            defaults: defaults,
+            physicalMemoryBytes: physicalMemoryBytes()
+        )
         whisperDefaultLanguage = SpeechEnginePreference.whisperDefaultLanguage(defaults: defaults) ?? "auto"
         let launchPolicy = CohereTranscribeEngine.ComputePolicy.current(defaults: defaults)
         launchCohereComputePolicy = launchPolicy
@@ -361,7 +407,7 @@ public final class EngineSettingsViewModel {
             return false
         }
         if preference == .cohere && !cohereMeetsMemoryRequirement {
-            transcriptionSpeechEngineError = Self.cohereInsufficientMemoryMessage
+            transcriptionSpeechEngineError = selectedCohereInsufficientMemoryMessage
             return false
         }
         if preference == .cohere && shouldBlockCohereSwitchForModelStatus {
@@ -448,6 +494,7 @@ public final class EngineSettingsViewModel {
         let whisperModelVariant = SpeechEnginePreference.whisperModelVariant(defaults: defaults)
         let activeNemotronVariant = nemotronModelVariant
         let nemotronLanguage = SpeechEnginePreference.nemotronDefaultLanguage(defaults: defaults)
+        let activeCohereVariant = cohereModelVariant
         let cohereOperationActiveAtRefreshStart = cohereDownloading || cohereDeleting
 
         let parakeetModelVariantCached = self.parakeetModelVariantCached
@@ -474,15 +521,16 @@ public final class EngineSettingsViewModel {
                             nemotronModelVariantCached($0, nemotronLanguage)
                         }),
                         whisperDownloaded: WhisperEngine.isModelDownloaded(model: whisperModelVariant),
-                        cohereDownloaded: cohereModelCached(),
-                        cohereCacheDirectoryExists: cohereModelCacheDirectoryExistsOnDisk()
+                        cohereDownloaded: Set(CohereModelVariant.allCases.filter(cohereModelCached)),
+                        cohereCacheDirectoryExists: cohereModelCacheDirectoryExistsOnDisk(activeCohereVariant)
                     )
                 }.value
                 guard let self,
                       self.modelStatusRefreshGeneration == refreshGeneration,
                       self.speechEnginePreference == activeEngine,
                       self.parakeetModelVariant == activeVariant,
-                      self.nemotronModelVariant == activeNemotronVariant else {
+                      self.nemotronModelVariant == activeNemotronVariant,
+                      self.cohereModelVariant == activeCohereVariant else {
                     return
                 }
                 self.downloadedParakeetVariants = disk.parakeetDownloaded
@@ -491,12 +539,13 @@ public final class EngineSettingsViewModel {
                     !self.cohereDownloading &&
                     !self.cohereDeleting
                 if canApplyCohereStatus {
+                    self.downloadedCohereVariants = disk.cohereDownloaded
                     self.cohereCacheDirectoryExists = disk.cohereCacheDirectoryExists
                 }
                 self.applyNemotronDownloadedStatus(disk.nemotronDownloaded.contains(activeNemotronVariant))
                 self.applyWhisperDownloadedStatus(disk.whisperDownloaded)
                 if canApplyCohereStatus {
-                    self.applyCohereDownloadedStatus(disk.cohereDownloaded)
+                    self.applyCohereDownloadedStatus(disk.cohereDownloaded.contains(activeCohereVariant))
                 }
             }
             return
@@ -532,8 +581,8 @@ public final class EngineSettingsViewModel {
                         nemotronModelVariantCached($0, nemotronLanguage)
                     }),
                     whisperDownloaded: WhisperEngine.isModelDownloaded(model: whisperModelVariant),
-                    cohereDownloaded: cohereModelCached(),
-                    cohereCacheDirectoryExists: cohereModelCacheDirectoryExistsOnDisk()
+                    cohereDownloaded: Set(CohereModelVariant.allCases.filter(cohereModelCached)),
+                    cohereCacheDirectoryExists: cohereModelCacheDirectoryExistsOnDisk(activeCohereVariant)
                 )
             }.value
 
@@ -541,7 +590,8 @@ public final class EngineSettingsViewModel {
             guard self.modelStatusRefreshGeneration == refreshGeneration,
                   self.speechEnginePreference == activeEngine,
                   self.parakeetModelVariant == activeVariant,
-                  self.nemotronModelVariant == activeNemotronVariant else {
+                  self.nemotronModelVariant == activeNemotronVariant,
+                  self.cohereModelVariant == activeCohereVariant else {
                 return
             }
 
@@ -551,6 +601,7 @@ public final class EngineSettingsViewModel {
                 !self.cohereDownloading &&
                 !self.cohereDeleting
             if canApplyCohereStatus {
+                self.downloadedCohereVariants = modelDiskState.cohereDownloaded
                 self.cohereCacheDirectoryExists = modelDiskState.cohereCacheDirectoryExists
             }
             let parakeetName = activeVariant.modelName
@@ -581,9 +632,9 @@ public final class EngineSettingsViewModel {
 
             if activeEngine == .cohere, activeEngineIsLoaded, canApplyCohereStatus {
                 self.cohereModelStatus = .ready
-                self.cohereModelStatusDetail = "Cohere Transcribe · Loaded in memory."
+                self.cohereModelStatusDetail = "\(activeCohereVariant.modelName) · Loaded in memory."
             } else if canApplyCohereStatus {
-                self.applyCohereDownloadedStatus(modelDiskState.cohereDownloaded)
+                self.applyCohereDownloadedStatus(modelDiskState.cohereDownloaded.contains(activeCohereVariant))
             }
         }
     }
@@ -633,13 +684,16 @@ public final class EngineSettingsViewModel {
         }
     }
 
+    /// Applies the disk state of the *selected* Cohere checkpoint to the Local
+    /// Models row (per-checkpoint badges read `downloadedCohereVariants`).
     private func applyCohereDownloadedStatus(_ isDownloaded: Bool) {
+        let modelName = cohereModelVariant.modelName
         if isDownloaded {
             cohereModelStatus = .notLoaded
-            cohereModelStatusDetail = "Cohere Transcribe · Installed locally, loads when selected."
+            cohereModelStatusDetail = "\(modelName) · Installed locally, loads when selected."
         } else {
             cohereModelStatus = .notDownloaded
-            cohereModelStatusDetail = "Cohere Transcribe · Needs download before use."
+            cohereModelStatusDetail = "\(modelName) · Needs download before use."
         }
     }
 
@@ -842,20 +896,34 @@ public final class EngineSettingsViewModel {
         }
     }
 
+    /// Downloads the selected Cohere checkpoint (the Local Models row).
     public func downloadCohereModel() {
+        downloadCohereModel(variant: cohereModelVariant)
+    }
+
+    /// Downloads one Cohere checkpoint without selecting it. One Cohere
+    /// download runs at a time, gated on that checkpoint's memory floor.
+    public func downloadCohereModel(variant: CohereModelVariant) {
         guard !speechEngineSwitching else { return }
         guard !cohereDownloading, !cohereDeleting else { return }
-        guard cohereMeetsMemoryRequirement else {
-            speechEngineError = Self.cohereInsufficientMemoryMessage
+        guard cohereMeetsMemoryRequirement(for: variant) else {
+            speechEngineError = Self.cohereInsufficientMemoryMessage(for: variant)
             return
         }
         speechEngineError = nil
         transcriptionSpeechEngineError = nil
         cohereDownloading = true
-        cohereModelStatus = .repairing
-        cohereModelStatusDetail = "Downloading Cohere Transcribe..."
+        cohereDownloadingVariant = variant
+        let startMessage = "Downloading \(variant.modelName)..."
+        cohereDownloadDetail = startMessage
+        if cohereModelVariant == variant {
+            cohereModelStatus = .repairing
+            cohereModelStatusDetail = startMessage
+        }
         let operationContext = Observability.childOperationContext()
-        let engineVariant = CohereTranscribeEngine.ComputePolicy.current(defaults: defaults).rawValue
+        let engineVariant = variant.telemetryVariantID(
+            computePolicy: CohereTranscribeEngine.ComputePolicy.current(defaults: defaults)
+        )
         Telemetry.send(.modelDownloadStarted(
             modelKind: .cohereSTT,
             speechEngine: .cohere,
@@ -864,9 +932,13 @@ public final class EngineSettingsViewModel {
 
         Task { @MainActor [weak self] in
             do {
-                _ = try await CohereTranscribeEngine.downloadModel { [weak self] message in
+                _ = try await CohereTranscribeEngine.downloadModel(variant: variant) { [weak self] message in
                     Task { @MainActor [weak self] in
-                        self?.cohereModelStatusDetail = message
+                        guard let self, self.cohereDownloadingVariant == variant else { return }
+                        self.cohereDownloadDetail = message
+                        if self.cohereModelVariant == variant {
+                            self.cohereModelStatusDetail = message
+                        }
                     }
                 }
                 let durationSeconds = Observability.durationSeconds(since: operationContext.startedAt)
@@ -889,7 +961,7 @@ public final class EngineSettingsViewModel {
                     errorType: nil
                 ))
                 guard let self else { return }
-                self.cohereDownloading = false
+                self.finishCohereDownload()
                 self.refreshModelStatus()
             } catch is CancellationError {
                 let durationSeconds = Observability.durationSeconds(since: operationContext.startedAt)
@@ -906,7 +978,7 @@ public final class EngineSettingsViewModel {
                     errorType: "CancellationError"
                 ))
                 guard let self else { return }
-                self.cohereDownloading = false
+                self.finishCohereDownload()
                 self.refreshModelStatus()
             } catch {
                 let durationSeconds = Observability.durationSeconds(since: operationContext.startedAt)
@@ -931,11 +1003,24 @@ public final class EngineSettingsViewModel {
                     errorType: errorType
                 ))
                 guard let self else { return }
-                self.cohereDownloading = false
-                self.cohereModelStatus = .failed
-                self.cohereModelStatusDetail = error.localizedDescription
+                self.finishCohereDownload()
+                if self.cohereModelVariant == variant {
+                    self.cohereModelStatus = .failed
+                    self.cohereModelStatusDetail = error.localizedDescription
+                } else {
+                    // The Local Models row shows only the selected checkpoint,
+                    // so surface another checkpoint's failure on the engine card.
+                    self.speechEngineError = "\(variant.modelName) download failed: \(error.localizedDescription)"
+                    self.refreshModelStatus()
+                }
             }
         }
+    }
+
+    private func finishCohereDownload() {
+        cohereDownloading = false
+        cohereDownloadingVariant = nil
+        cohereDownloadDetail = nil
     }
 
     private func syncInheritedFinalTranscriptionPreference() {
@@ -1049,7 +1134,7 @@ public final class EngineSettingsViewModel {
         }
 
         if preference == .cohere && !cohereMeetsMemoryRequirement {
-            speechEngineError = Self.cohereInsufficientMemoryMessage
+            speechEngineError = selectedCohereInsufficientMemoryMessage
             Telemetry.send(.speechEngineSwitchOperation(
                 operationID: operationContext.operationID,
                 operationContext: operationContext,
@@ -1069,8 +1154,8 @@ public final class EngineSettingsViewModel {
 
         if preference == .cohere && shouldBlockCohereSwitchForModelStatus {
             speechEngineError = cohereDeleting
-                ? "Finish deleting Cohere Transcribe before switching engines."
-                : "Download Cohere Transcribe before switching engines."
+                ? "Finish deleting \(cohereModelVariant.modelName) before switching engines."
+                : "Download \(cohereModelVariant.modelName) before switching engines."
             Telemetry.send(.speechEngineSwitchOperation(
                 operationID: operationContext.operationID,
                 operationContext: operationContext,
@@ -1417,6 +1502,98 @@ public final class EngineSettingsViewModel {
         isApplyingNemotronVariantState = false
     }
 
+    /// Applies a Cohere checkpoint change. When neither route uses Cohere the
+    /// choice is saved and handed to the runtime, which only records it. When
+    /// a route uses Cohere the target must be downloaded and fit this Mac's
+    /// memory, and the change mirrors `applyNemotronModelVariantChange`: it
+    /// validates switch availability, drives the shared switch banner,
+    /// persists only after the runtime reload succeeds, and reverts the
+    /// published value on block, cancel or failure.
+    private func applyCohereModelVariantChange(_ variant: CohereModelVariant) {
+        speechEngineError = nil
+        let previousVariant = SpeechEnginePreference.cohereModelVariant(
+            defaults: defaults,
+            physicalMemoryBytes: physicalMemoryBytes()
+        )
+        guard variant != previousVariant else { return }
+
+        let cohereInUse = usesSpeechEngine(.cohere)
+        if cohereInUse {
+            guard cohereMeetsMemoryRequirement(for: variant) else {
+                speechEngineError = Self.cohereInsufficientMemoryMessage(for: variant)
+                revertCohereModelVariant()
+                return
+            }
+            guard downloadedCohereVariants.contains(variant) else {
+                speechEngineError = "Download \(variant.modelName) before switching to it."
+                revertCohereModelVariant()
+                return
+            }
+        }
+
+        guard let speechEngineSwitcher else {
+            // No runtime wired (previews/tests): just persist the choice.
+            saveCohereModelVariant(variant)
+            refreshModelStatus()
+            return
+        }
+
+        if cohereInUse {
+            speechEngineSwitching = true
+            speechEngineSwitchTarget = .cohere
+            isCohereVariantSwitch = true
+            speechEngineSwitchDetail = "Preparing \(variant.modelName)..."
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if cohereInUse {
+                    self.speechEngineSwitching = false
+                    self.speechEngineSwitchTarget = nil
+                    self.isCohereVariantSwitch = false
+                    self.speechEngineSwitchDetail = nil
+                }
+                self.refreshModelStatus()
+            }
+            let availability = await self.refreshSpeechEngineSwitchAvailabilityNow()
+            guard availability == .available else {
+                self.speechEngineError = Self.speechEngineSwitchUnavailableMessage(for: availability)
+                self.revertCohereModelVariant()
+                return
+            }
+            do {
+                try await speechEngineSwitcher.setCohereModelVariant(variant) { [weak self] message in
+                    Task { @MainActor [weak self] in
+                        guard cohereInUse else { return }
+                        self?.speechEngineSwitchDetail = message
+                    }
+                }
+                self.saveCohereModelVariant(variant)
+            } catch is CancellationError {
+                self.revertCohereModelVariant()
+            } catch {
+                self.speechEngineError = error.localizedDescription
+                self.revertCohereModelVariant()
+            }
+        }
+    }
+
+    private func saveCohereModelVariant(_ variant: CohereModelVariant) {
+        SpeechEnginePreference.saveCohereModelVariant(variant, defaults: defaults)
+        Telemetry.send(.settingChanged(setting: .cohereModelVariant, value: variant.rawValue))
+    }
+
+    /// Snaps the published checkpoint back to the persisted value without
+    /// re-triggering a switch (the `isApplyingCohereVariantState` guard).
+    private func revertCohereModelVariant() {
+        isApplyingCohereVariantState = true
+        cohereModelVariant = SpeechEnginePreference.cohereModelVariant(
+            defaults: defaults,
+            physicalMemoryBytes: physicalMemoryBytes()
+        )
+        isApplyingCohereVariantState = false
+    }
+
     public func repairParakeetModel() {
         guard let sttClient else { return }
         guard !speechEngineSwitching else { return }
@@ -1583,23 +1760,37 @@ public final class EngineSettingsViewModel {
         }
     }
 
+    /// Deletes the selected Cohere checkpoint (the Local Models row).
     public func deleteCohereModel() {
+        deleteCohereVariant(cohereModelVariant)
+    }
+
+    /// Deletes one Cohere checkpoint's download. The selected checkpoint is
+    /// protected while either route uses Cohere, because deleting it would
+    /// force a re-download the next time the runtime prepares; any other
+    /// downloaded checkpoint can be removed.
+    public func deleteCohereVariant(_ variant: CohereModelVariant) {
         guard !speechEngineSwitching, !cohereDownloading, !cohereDeleting,
             speechEngineSwitchAvailability == .available
         else { return }
-        // Protect the in-use engine's model; deleting it would force a silent
-        // re-download the next time the active runtime prepares.
-        guard !usesSpeechEngine(.cohere) else { return }
-        guard canDeleteCohereModel else { return }
+        let isSelected = variant == cohereModelVariant
+        if isSelected {
+            guard !usesSpeechEngine(.cohere), canDeleteCohereModel else { return }
+        } else {
+            guard downloadedCohereVariants.contains(variant) else { return }
+        }
 
         cohereDeleting = true
         modelStatusRefreshGeneration += 1
-        cohereCacheDirectoryExists = false
-        applyCohereDownloadedStatus(false)
+        downloadedCohereVariants.remove(variant)
+        if isSelected {
+            cohereCacheDirectoryExists = false
+            applyCohereDownloadedStatus(false)
+        }
         let deleter = deleteCohereModelOnDisk
         Task { @MainActor [weak self] in
             await Task.detached(priority: .userInitiated) {
-                _ = deleter()
+                _ = deleter(variant)
             }.value
             guard let self else { return }
             self.cohereDeleting = false

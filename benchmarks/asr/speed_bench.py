@@ -12,6 +12,8 @@ speed/memory profile, **one engine at a time, nothing else running**:
     For macparakeet-cli engines we run the same prefix at two sizes (1 file vs
     N files) in fresh processes; the difference cancels the fixed load:
         steady = (audio_N - audio_1) / (wall_N - wall_1)
+    wall_1 is a second single-file run after the cold one, so a cache the
+    cold run leaves behind lowers both differenced runs alike.
     For the legacy Cohere reference result (FluidAudio CLI) we read its per-file
     rtfx and drop file 0.
   - **peak RSS** = `/usr/bin/time -l` "maximum resident set size" of the
@@ -49,7 +51,9 @@ MP_ENGINES = {
     "nemotron-en": ["--engine", "nemotron", "--nemotron-model", "english-1120ms"],
     "nemotron-multi": ["--engine", "nemotron", "--nemotron-model", "multilingual-1120ms"],
     "whisper": ["--engine", "whisper"],
-    "cohere": ["--engine", "cohere", "--language", "en"],
+    "cohere": ["--engine", "cohere", "--cohere-model", "03-2026", "--language", "en"],
+    "cohere-2-nano": ["--engine", "cohere", "--cohere-model", "2.0-nano", "--language", "en"],
+    "cohere-2": ["--engine", "cohere", "--cohere-model", "2.0", "--language", "en"],
 }
 REFERENCE_ENGINES = ("cohere-fa-reference",)
 ALL_ENGINES = (*MP_ENGINES, *REFERENCE_ENGINES, "all")
@@ -97,15 +101,20 @@ def measure_macparakeet(engine: str, cli: Path, files: list[Path], n: int) -> di
     work = Path(tempfile.mkdtemp(prefix=f"speed-{engine}-"))
     try:
         # cold-start: fresh process, single file (load/compile dominates)
-        w1, _ = run_mp(cli, flags, files[:1], work / "a")
+        w_cold, _ = run_mp(cli, flags, files[:1], work / "a")
         a1 = audio_seconds(files[0])
+        # The cold run can leave a Core ML cache behind (Cohere 2.0 on the GPU
+        # policy: 5.8 s cold, 1.9 s next launch). Repeat the single file so
+        # both differenced runs pay the same fixed load; differencing against
+        # the cold run would credit that cache to inference speed.
+        w1, _ = run_mp(cli, flags, files[:1], work / "a2")
         # warm batch: fresh process, N files (model loads once, then N inferences)
         wN, rss = run_mp(cli, flags, files[:n], work / "b")
         aN = sum(audio_seconds(f) for f in files[:n])
         # guard a tiny denominator (measurement jitter) from exploding the ratio
         steady = (aN - a1) / (wN - w1) if (wN - w1) >= 0.05 else None
-        return dict(engine=engine, method="mp-cli diff(1,N)", n_files=n,
-                    cold_start_s=round(w1, 2), steady_rtfx=round(steady, 1) if steady else None,
+        return dict(engine=engine, method="mp-cli diff(1 warm,N)", n_files=n,
+                    cold_start_s=round(w_cold, 2), steady_rtfx=round(steady, 1) if steady else None,
                     peak_rss_mb=round(rss) if rss else None,
                     wall_1_s=round(w1, 2), wall_N_s=round(wN, 2),
                     audio_1_s=round(a1, 1), audio_N_s=round(aN, 1))

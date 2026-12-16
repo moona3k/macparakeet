@@ -490,6 +490,11 @@ public actor DiarizationService: DiarizationServiceProtocol {
         // tie-breaking them into cluster 0 (absorbing a speaker's turn into
         // the surrounding speaker).
         config.zeroVoteReembed = OfflineDiarizerConfig.ZeroVoteReembed(enabled: true)
+        // Trim overlapping speech so each moment has one speaker. FluidAudio
+        // 0.17.7 did this by default; 0.18.2 (#1081) stopped. Pinned so the
+        // upgrade leaves speaker turns unchanged; keeping overlaps is a
+        // separate change that needs its own ADR-010 comparison.
+        config.exclusiveSegments = true
         return config
     }
 
@@ -498,8 +503,11 @@ public actor DiarizationService: DiarizationServiceProtocol {
     public nonisolated static let embeddingModelId = "fluidaudio-wespeaker-256"
 
     /// Bump on any FluidAudio upgrade that could move the clustering centroid,
-    /// even when the embedding model is untouched.
-    private nonisolated static let pipelineRevision = "fluidaudio-0.17.7"
+    /// even when the embedding model is untouched. 0.18.7 changed offline
+    /// clustering (#1224 AHC subtree cut, #1251 VBx PLDA scale, #1252
+    /// clean-speech training), so profiles built on 0.17.7 match with the
+    /// cross-aggregation penalty until they collect new samples.
+    private nonisolated static let pipelineRevision = "fluidaudio-0.18.7"
 
     /// Identity of the representation the shipping configuration produces.
     public nonisolated static var defaultModelIdentity: SpeakerModelIdentity {

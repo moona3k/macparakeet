@@ -1467,6 +1467,7 @@ struct TranscriptResultView: View {
                         EngineOptionCard(
                             selection: choice.selection,
                             nemotronVariant: option.nemotronVariant,
+                            cohereVariant: option.cohereVariant,
                             parakeetVariant: option.parakeetVariant,
                             isPrimary: choice.isPrimary,
                             primaryReflectsTranscriptEngine: option.primaryReflectsTranscriptEngine,
@@ -1701,7 +1702,10 @@ struct TranscriptResultView: View {
             }
             return "Whisper \(SpeechEnginePreference.friendlyVariantName(variant))"
         case .cohere:
-            return "Cohere Transcribe"
+            // Rows name their checkpoint through `engineVariant`; rows
+            // without one keep the generic label.
+            return CohereModelVariant.fromEngineVariant(activeTranscription.engineVariant)?.modelName
+                ?? "Cohere Transcribe"
         }
     }
 
@@ -6499,6 +6503,7 @@ struct TranscriptResultView: View {
 private struct EngineOptionCard: View {
     let selection: SpeechEngineSelection
     let nemotronVariant: NemotronModelVariant
+    let cohereVariant: CohereModelVariant
     let parakeetVariant: ParakeetModelVariant
     let isPrimary: Bool
     /// When this is the primary card, whether it names the engine that produced
@@ -6537,7 +6542,9 @@ private struct EngineOptionCard: View {
         case .whisper:
             "Broad-language fallback • files and saved audio"
         case .cohere:
-            "Batch plain text • no timestamps or speaker labels"
+            cohereVariant.providesWordTimestamps
+                ? "\(cohereVariant.displayName) batch • word timestamps and speaker labels"
+                : "Batch plain text • no timestamps or speaker labels"
         }
     }
 
