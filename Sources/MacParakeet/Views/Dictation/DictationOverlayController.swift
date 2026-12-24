@@ -185,17 +185,11 @@ final class DictationOverlayController: DictationOverlayControlling {
         }
 
         let placement = overlayViewModel.placement
-        // Command recording is a wide horizontal text card even on a side
-        // edge, so the vertical pill math below does not fit it.
-        if placement.isVertical, overlayViewModel.sessionKind == .command {
-            overlayViewModel.hoverTooltip = nil
-            return
-        }
         // Dictation persistent recording: 7pt side inset + 22 cancel + 12 + 36
         // timer + 12 + 64 waveform + 12 + 23 stop + 7 ≈ 195. On a side edge the
         // pill runs top to bottom: 7 + 22 + 10 + 18 + 10 + 64 + 10 + 23 + 7 ≈ 171.
         // Must stay in sync with `DictationOverlayView` recording padding or
-        // hover zones drift. Command persistent recording is a wider text card;
+        // hover zones drift. On Bottom/Top, command recording is a wider text card;
         // this 195/36 math is the same pre-existing approximation (was 210/45)
         // and is not claimed to fit that layout.
         let pillLength: CGFloat =

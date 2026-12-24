@@ -275,10 +275,10 @@ struct DictationOverlayView: View {
     /// How far in from a side edge the pill's hover zones reach.
     static let verticalPillBandDepth: CGFloat = 60
 
-    /// Left/Right run the dictation recording pill top to bottom. Command
-    /// recording is a text card, so it stays horizontal.
+    /// Left/Right run the recording pill top to bottom. Command text moves to
+    /// a card beside the pill (`sideCommandCard`).
     private var runsVertically: Bool {
-        viewModel.placement.isVertical && viewModel.sessionKind != .command
+        viewModel.placement.isVertical
     }
 
     /// The side of each stacked element that faces the pill.
@@ -333,6 +333,7 @@ struct DictationOverlayView: View {
             VStack(alignment: onLeft ? .leading : .trailing, spacing: 4) {
                 loadingCaption
                 liveTranscriptPreviewPanel
+                sideCommandCard
             }
             sideHoverTooltip
         }
@@ -407,9 +408,12 @@ struct DictationOverlayView: View {
             // the capsule hemispheres. Hold-to-talk has no end circles and
             // looked right at 16pt, so it stays wide. Command recording
             // keeps 16pt — it's a text card.
+            let isRecording = if case .recording = viewModel.state { true } else { false }
+            let swapsPadding = runsVertically && isRecording
             let horizontalPadding = DictationOverlayChrome.horizontalPadding(
                 state: viewModel.state,
-                sessionKind: viewModel.sessionKind,
+                // A side-edge command pill holds only the dictation controls.
+                sessionKind: swapsPadding ? .dictation : viewModel.sessionKind,
                 recordingMode: viewModel.recordingMode,
                 isReady: isReady,
                 isIconOnly: isIconOnly,
@@ -421,8 +425,6 @@ struct DictationOverlayView: View {
                 if isNoSpeechExpanded { return 5 }
                 return 7
             }()
-            let isRecording = if case .recording = viewModel.state { true } else { false }
-            let swapsPadding = runsVertically && isRecording
             pillContent
                 .padding(.horizontal, swapsPadding ? verticalPadding : horizontalPadding)
                 .padding(.vertical, swapsPadding ? horizontalPadding : verticalPadding)
@@ -456,7 +458,7 @@ struct DictationOverlayView: View {
 
             case .recording:
                 Group {
-                    if viewModel.sessionKind == .command {
+                    if viewModel.sessionKind == .command, !runsVertically {
                         commandRecordingContent
                     } else if viewModel.recordingMode == .holdToTalk {
                         holdToTalkContent
@@ -662,15 +664,7 @@ struct DictationOverlayView: View {
                 )
             .padding(.horizontal, 12)
             .padding(.vertical, metrics.verticalPadding)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(DesignSystem.Colors.pillBackground.opacity(0.86))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(DesignSystem.Colors.pillBorder.opacity(0.42), lineWidth: 0.5)
-                    )
-                    .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
-            )
+            .background(readoutCardBackground)
             .allowsHitTesting(false)
             .accessibilityLabel(liveTranscriptPreview)
             // Drop the measured height when the readout leaves the screen so the
@@ -751,22 +745,7 @@ struct DictationOverlayView: View {
 
     private var commandRecordingContent: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(viewModel.commandPromptText)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
-
-            HStack(spacing: 4) {
-                Text("Selected:")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
-                Text("\"\(viewModel.commandSelectedPreview)\"")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
-                Text("(\(viewModel.commandSelectedCharacterCount)c)")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
+            commandText
 
             if viewModel.recordingMode == .holdToTalk {
                 holdToTalkContent
@@ -774,6 +753,58 @@ struct DictationOverlayView: View {
                 recordingContent
             }
         }
+    }
+
+    @ViewBuilder
+    private var commandText: some View {
+        Text(viewModel.commandPromptText)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.92))
+
+        HStack(spacing: 4) {
+            Text("Selected:")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.45))
+            Text("\"\(viewModel.commandSelectedPreview)\"")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+            Text("(\(viewModel.commandSelectedCharacterCount)c)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.45))
+        }
+    }
+
+    /// Command prompt and selection beside the vertical pill, in the same card
+    /// style as the live readout. The capsule is too narrow for text there.
+    @ViewBuilder
+    private var sideCommandCard: some View {
+        if case .recording = viewModel.state, viewModel.sessionKind == .command {
+            VStack(alignment: .leading, spacing: 4) {
+                commandText
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(readoutCardBackground)
+            .allowsHitTesting(false)
+            // Room for the shadow when a long selection fills the panel.
+            .padding(viewModel.placement == .left ? .trailing : .leading, 12)
+            .transition(
+                .move(edge: pillFacingEdge)
+                    .combined(with: .opacity)
+                    .animation(.easeInOut(duration: 0.16))
+            )
+        }
+    }
+
+    private var readoutCardBackground: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(DesignSystem.Colors.pillBackground.opacity(0.86))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(DesignSystem.Colors.pillBorder.opacity(0.42), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
     }
 
     // MARK: - Cancelled State
