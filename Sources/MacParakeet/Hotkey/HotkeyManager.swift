@@ -1152,7 +1152,7 @@ public final class HotkeyManager {
         switch activeRecordingMode {
         case .holdToTalk:
             // Sync resets bareTap on release, even if an earlier recovery saw interference.
-            let wasInterrupted = trigger.kind == .modifier && !bareTap
+            let wasInterrupted = !bareTap && (trigger.kind == .modifier || trigger.kind == .modifierChord)
             cancelStartupTimer()
             cancelHoldTimer()
             syncRecoveredTriggerState(

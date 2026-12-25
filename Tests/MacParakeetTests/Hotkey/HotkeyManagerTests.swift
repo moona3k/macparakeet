@@ -3636,6 +3636,25 @@ final class HotkeyManagerTests: XCTestCase {
         )
     }
 
+    func testMissedModifierChordReleasePreservesInterruptionAcrossRecoveries() {
+        let trigger = HotkeyTrigger.modifierChord(modifiers: ["command", "option"])
+        let chord: CGEventFlags = [.maskCommand, .maskAlternate]
+        for interrupted in [false, true] {
+            let manager = makeManager(trigger: trigger)
+            _ = manager.modifierChordFlagsChangedOutputsForTesting(flags: chord, timestampMs: 1_000)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+
+            // Shift is visible only in the first snapshot. The second sees Option up.
+            let held: CGEventFlags = interrupted ? [chord, .maskShift] : chord
+            XCTAssertEqual(manager.recoverFromDisabledTapForTesting(flags: held, timestampMs: 1_500), [])
+            let release = manager.recoverFromDisabledTapForTesting(flags: .maskCommand, timestampMs: 1_600)
+            let expected: HotkeyGestureController.Output = interrupted ? .cancelRecording : .stopRecording
+            XCTAssertEqual(release, [.cancelStartupDebounce, .cancelHoldWindow, expected])
+            XCTAssertEqual(manager.modifierChordFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_700), [])
+        }
+    }
+
     func testTapRecoveryDuringSideSpecificModifierChordHoldWithOppositeSideCancelsOnRelease() {
         let trigger = HotkeyTrigger.modifierChord(
             components: [
