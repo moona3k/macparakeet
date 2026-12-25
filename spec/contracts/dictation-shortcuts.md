@@ -124,15 +124,16 @@ and that one shortcut's use never silently ends another's take.
   the old deadline. Before starting or confirming capture, the timers check
   that the tap is enabled and main has processed every interruption.
   Release and press again to start a new take.
-- If monitoring is continuous but the hold timer sees the trigger up
-  before its release event arrives, allow one 100 ms delivery window for
-  provisional audio from a modified press. Only a matching release event
-  can qualify the hold using its timestamp. A timeout, a re-press or a gap
-  discards the provisional audio. The hold threshold itself does not move.
+- Only a shared `doubleTapAndHold` press with pre-held modifiers and
+  provisional audio can enter the 100 ms release window. If monitoring is
+  continuous and the hold timer sees the trigger flag clear without
+  interference, wait once for the matching release event. Its timestamp
+  determines whether the original hold threshold was met. A timeout,
+  a re-press or a gap discards the provisional audio.
 - A dedicated push-to-talk shortcut (`holdOnly`) keeps its pending start
   across a gap if the trigger remains down and recovery finds no interference.
-  Capture starts as an active hold with no provisional phase. Having other
-  shortcuts configured as peers does not change the gesture mode.
+  Capture starts as an active hold and skips the release window. Having
+  other shortcuts configured as peers does not change the gesture mode.
 - If recovery finds the trigger up, a modified hold can finish normally
   only if it was already confirmed and no recovery snapshot showed
   interference. Cancel an interrupted hold even if the extra modifier
