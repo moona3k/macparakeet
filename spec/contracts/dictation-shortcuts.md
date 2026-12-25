@@ -127,12 +127,15 @@ and that one shortcut's use never silently ends another's take.
   that the tap is enabled and main has processed every interruption.
   Release and press again to start a new take.
 - A single Control, Option, Shift or Command shortcut shared by both roles
-  (`doubleTapAndHold`) can enter the 100 ms release window with provisional
-  audio, with or without pre-held modifiers. If monitoring is continuous
-  and the hold timer sees the trigger flag clear without interference,
-  wait once for the matching release. An inherited companion's delayed
-  release neither ends nor extends the wait. A timeout, a re-press,
-  interference or a gap discards the provisional audio.
+  (`doubleTapAndHold`) can wait once for up to 100 ms when a timer sees
+  the trigger up before its release event arrives. This requires continuous
+  monitoring and no interference. At startup, only a bare press can wait,
+  without starting capture. At the hold deadline, provisional audio can
+  wait with or without pre-held modifiers. A timeout, a re-press, interference
+  or a monitoring gap cancels the wait and discards any provisional audio.
+- Delayed releases of inherited companions neither end nor extend the wait.
+  A release event queued before a timer snapshot cannot restore a companion
+  the timer saw released. A subsequent press still interrupts the take.
 - The trigger release timestamp determines whether the original hold
   threshold was met, even if a timer already saw a later press. A short
   bare press can still count toward a double tap. A short modified press
@@ -161,7 +164,9 @@ and that one shortcut's use never silently ends another's take.
   with pre-held modifiers. A replacement cannot confirm the old press
   from the recording mode alone. For a confirmed take, only the matching
   owner can inherit its existing companion exemptions. The replacement
-  checks those exemptions against its first keyboard snapshot.
+  checks those exemptions against its first keyboard snapshot. Publish
+  all replacement listeners before reconciling resumed recordings so a
+  cancellation reaches every listener and preserves the Undo countdown.
 
 - A hold-to-talk recording can only resume its owning shortcut after mode sync
   or listener refresh; another trigger's release must not stop it. Ordinary
@@ -302,6 +307,8 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   `testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline` exercise
   callback ordering. `BackgroundEventTapTests` verifies interruption counting.
 - `testDelayedCompanionReleaseKeepsOriginalReleaseWindow`,
+  `testQueuedCompanionReleasesDoNotRestoreTimerRevokedExemptions`,
+  `testBareTapReleasedBeforeStartupWaitsWithoutStartingCapture`,
   `testBareModifierHoldWaitsForReleaseInFlight` and
   `testDelayedShortModifierReleaseOverridesTimerConfirmationBeforeRepress`
   cover delayed releases. `testReplacementListenerTracksGenericOnlyFlagsWhenSessionConfirmsConfiguredSide`
@@ -309,7 +316,8 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 - `testModifiedHoldTimerRemembersCompanionReleaseEvenIfBothEventsWereMissed`
   and `testHoldTimerTracksInheritedShiftSeparatelyFromItsOppositePeer` check
   the lifetime of a companion exemption. The coordinator covers listener
-  replacement in `testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds`
+  replacement in `testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds`,
+  `testReplacementCancellationReachesAllListenersExactlyOnce`
   and `testReplacementListenerRestoresOnlyStillHeldCompanionsForConfirmedOwner`.
 
 The coordinator tests deliver every physical event to all managers with combined

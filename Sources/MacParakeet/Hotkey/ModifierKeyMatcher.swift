@@ -192,12 +192,32 @@ struct PreheldModifiers {
     // Include timer snapshots in side transitions without advancing the
     // manager's flagsChanged history ahead of queued key events.
     private var lastObservedFlags: CGEventFlags = []
+    private var timerSampleMs: UInt64?
     // Keep the original set so a delayed key-up remains harmless even
     // after a timer snapshot has already revoked the exemption.
     private(set) var inherited: CGEventFlags = []
     private(set) var allowed: CGEventFlags = []
     private(set) var pressStartedMs: UInt64?
     var awaitingReleaseEvent = false
+
+    mutating func observeTimer(
+        _ flags: CGEventFlags, at timestampMs: UInt64, heldPeers: HotkeyPeerInputPolicy
+    ) -> CGEventFlags {
+        timerSampleMs = timestampMs
+        return observe(flags, changedKeyCode: nil, timestampMs: timestampMs, heldPeers: heldPeers)
+    }
+
+    /// Older release events can only remove keys from the newer snapshot.
+    /// Never restore a companion or side whose release the timer already saw.
+    mutating func consumeQueuedRelease(_ flags: CGEventFlags, at timestampMs: UInt64) -> Bool {
+        guard let timerSampleMs, timestampMs <= timerSampleMs else { return false }
+        lastObservedFlags.formIntersection(flags)
+        allowed.formIntersection(flags)
+        for mask in Self.masks where !flags.contains(mask) {
+            downSince[mask.rawValue] = nil
+        }
+        return true
+    }
 
     /// Returns newly pressed sides not claimed by another shortcut.
     @discardableResult
@@ -256,6 +276,7 @@ struct PreheldModifiers {
 
     mutating func endPress() {
         awaitingReleaseEvent = false
+        timerSampleMs = nil
         inherited = []
         allowed = []
         pressStartedMs = nil

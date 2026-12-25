@@ -170,6 +170,12 @@ public final class HotkeyManager {
 
     /// Start listening for key events. Requires Accessibility permission.
     public func start() -> Bool {
+        guard installEventTap() else { return false }
+        reconcileKeyboardState()
+        return true
+    }
+
+    func installEventTap() -> Bool {
         // Guard against double-start: stop existing tap to prevent leaking it
         if backgroundTap != nil { stop() }
 
@@ -192,9 +198,11 @@ public final class HotkeyManager {
 
         backgroundTap = tap
         processedInterruptions = 0
-        recoverFromDisabledTap()
-
         return true
+    }
+
+    func reconcileKeyboardState() {
+        recoverFromDisabledTap()
     }
 
     /// Stop listening for key events
@@ -307,6 +315,20 @@ public final class HotkeyManager {
     ) -> [HotkeyGestureController.Output] {
         guard let mask = targetMask else { return [] }
         let canHold = trigger != .fn && (gestureMode == .holdOnly || gestureMode == .doubleTapAndHold)
+        let wasPressed = targetModifierWasPressed
+        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
+            flags: flags, mask: mask, keyCode: trigger.modifierKeyCode,
+            changedKeyCode: changedKeyCode, previouslyPressed: wasPressed
+        )
+
+        // Compare queued releases to the last delivered event. A timer may
+        // already have seen several companions go up in the meantime.
+        if targetModifierGestureIsActive, targetModifierWasPressed, let changedKeyCode,
+            releasedCompanion(changedKeyCode, in: flags), flags.isSubset(of: previousModifierFlags),
+            preheld.consumeQueuedRelease(flags, at: timestampMs)
+        {
+            return []
+        }
         var newSides: CGEventFlags = []
         if canHold {
             newSides = preheld.observe(
@@ -314,11 +336,6 @@ public final class HotkeyManager {
                 timestampMs: timestampMs, heldPeers: ownsHeldTake ? peerInput : .none
             )
         }
-        let wasPressed = targetModifierWasPressed
-        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
-            flags: flags, mask: mask, keyCode: trigger.modifierKeyCode,
-            changedKeyCode: changedKeyCode, previouslyPressed: wasPressed
-        )
 
         if preheld.awaitingReleaseEvent {
             // A companion key-up may have been queued just before the trigger
@@ -526,6 +543,7 @@ public final class HotkeyManager {
             //
             // A peer shortcut's key is not typing, so it leaves the bare tap alone.
             if isPeerKey { return [] }
+            if preheld.awaitingReleaseEvent { return interruptModifierGesture() }
             // Non-Escape key pressed — invalidate bare-tap if modifier is held
             if targetModifierGestureIsActive {
                 bareTap = false
@@ -1591,7 +1609,9 @@ public final class HotkeyManager {
                         continuousDelivery
                         ?? backgroundTap?.hasContinuousDelivery(afterProcessing: processedInterruptions) ?? true
                     guard continuous, !preheld.awaitingReleaseEvent else { return interruptModifierGesture() }
-                    if timer == .hold, ownsHeldTake,
+                    // A bare tap can arm hands-free even before capture starts.
+                    let pendingBareTap = timer == .startup && !ownsHeldTake && preheld.pressStartedMs == nil
+                    if pendingBareTap || (timer == .hold && ownsHeldTake),
                         !flags.contains(mask), !recoveredTriggerIsContaminated(flags: flags)
                     {
                         // The session can show key-up before its event reaches the relay.
@@ -1607,9 +1627,8 @@ public final class HotkeyManager {
                     return interruptModifierGesture()
                 }
                 if preheld.pressStartedMs != nil {
-                    let newSides = preheld.observe(
-                        flags, changedKeyCode: nil,
-                        timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
+                    let newSides = preheld.observeTimer(
+                        flags, at: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
                     )
                     guard newSides.isEmpty else { return interruptModifierGesture() }
                 }

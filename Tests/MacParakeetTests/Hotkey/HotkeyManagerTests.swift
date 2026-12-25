@@ -2699,6 +2699,68 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
+    func testQueuedCompanionReleasesDoNotRestoreTimerRevokedExemptions() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        let leftOption = sideSpecificFlags(CGEventFlags.maskAlternate.rawValue, UInt64(NX_DEVICELALTKEYMASK))
+        for (trigger, option) in [(HotkeyTrigger.control, CGEventFlags.maskAlternate), (left, leftOption)] {
+            for repressed in [false, true] {
+                let manager = makeManager(trigger: trigger)
+                func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                    manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+                }
+                _ = change([.maskShift, option], 56, 1_000)
+                _ = change([control, .maskShift, option], 59, 1_100)
+                XCTAssertEqual(
+                    manager.startupDebounceElapsedForTesting(flags: control), [.startRecording(mode: .holdToTalk)])
+                XCTAssertEqual(change([control, option], 56, 1_150), [])
+                if repressed {
+                    // Option-up was missed. A new Option-down must still interrupt.
+                    let again = change([control, option], 58, 1_300)
+                    XCTAssertTrue(again.contains(.discardRecording(showReadyPill: false)))
+                } else {
+                    XCTAssertEqual(change(control, 58, 1_160), [])
+                    XCTAssertEqual(manager.holdWindowElapsedForTesting(flags: control), [])
+                    XCTAssertTrue(change([], 59, 1_600).contains(.stopRecording))
+                }
+            }
+        }
+    }
+
+    func testBareTapReleasedBeforeStartupWaitsWithoutStartingCapture() {
+        enum Outcome { case delivered, timeout, interference, typing, gap }
+        for outcome in [Outcome.delivered, .timeout, .interference, .typing, .gap] {
+            let manager = makeManager(trigger: .control)
+            func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+            }
+            let first = change(.maskControl, 59, 1_000)
+            XCTAssertEqual(
+                manager.startupDebounceElapsedForTesting(flags: []), [.scheduleHoldWindow(milliseconds: 100)])
+            switch outcome {
+            case .delivered: break
+            case .timeout:
+                XCTAssertEqual(
+                    manager.holdWindowElapsedForTesting(flags: []), [.cancelStartupDebounce, .cancelHoldWindow])
+            case .typing:
+                _ = manager.modifierKeyDownOutputsForTesting(keyCode: 0, timestampMs: 1_080)
+            case .interference:
+                _ = change([.maskShift, .maskControl], 56, 1_080)
+            case .gap:
+                _ = manager.recoverFromDisabledTapForTesting(flags: [], timestampMs: 1_110)
+            }
+            let up = change([], 59, 1_099)
+            let second = change(.maskControl, 59, 1_150)
+            if outcome == .delivered {
+                XCTAssertEqual(up, [.cancelStartupDebounce, .cancelHoldWindow, .showReadyForSecondTap])
+                XCTAssertTrue(second.contains(.startRecording(mode: .persistent)))
+            } else {
+                XCTAssertEqual(up, [])
+                XCTAssertEqual(second, first)
+            }
+        }
+    }
+
     func testBareModifierHoldWaitsForReleaseInFlight() {
         for interrupted in [false, true] {
             let manager = makeManager(trigger: .control)

@@ -17,6 +17,9 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
         settingsViewModel: SettingsViewModel,
         onStartDictation: @escaping (FnKeyStateMachine.RecordingMode, Bool?) -> Bool = { _, _ in true },
         onDiscardRecording: @escaping (Bool) -> Void = { _ in },
+        onCancelDictation: @escaping () -> Void = {},
+        onManagersChanged: @escaping ([HotkeyManager]) -> Void = { _ in },
+        recordingMode: @escaping () -> FnKeyStateMachine.RecordingMode? = { nil },
         onAnyHotkeyEnabled: @escaping () -> Void = {},
         onHotkeyUnavailable: @escaping () -> Void = {},
         onHotkeyConflict: @escaping (HotkeyTrigger, [HotkeyTrigger]) -> Void
@@ -25,17 +28,18 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
             settingsViewModel: settingsViewModel,
             onStartDictation: onStartDictation,
             onStopDictation: {},
-            onCancelDictation: {},
+            onCancelDictation: onCancelDictation,
             onDiscardRecording: onDiscardRecording,
             onReadyForSecondTap: {},
             onEscapeWhileIdle: {},
             onToggleMeetingRecording: {},
             onTriggerFileTranscription: {},
             onTriggerYouTubeTranscription: {},
-            onDictationHotkeyManagersChanged: { _ in },
+            onDictationHotkeyManagersChanged: onManagersChanged,
             onAnyHotkeyEnabled: onAnyHotkeyEnabled,
             onHotkeyUnavailable: onHotkeyUnavailable,
-            onHotkeyConflict: onHotkeyConflict
+            onHotkeyConflict: onHotkeyConflict,
+            dictationRecordingModeProvider: recordingMode
         )
     }
 
@@ -882,6 +886,45 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
             coordinator.stopAll()
             coordinator.stopAll()
             XCTAssertEqual(discards, confirmed ? [] : [false])
+        }
+    }
+
+    func testReplacementCancellationReachesAllListenersExactlyOnce() {
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(
+            handsFree: .control, pushToTalk: .control, alternateHandsFree: .option, alternatePushToTalk: .option)
+        var published: [HotkeyManager] = []
+        var cancellations = 0
+        var mode: FnKeyStateMachine.RecordingMode?
+        let coordinator = makeCoordinator(
+            settingsViewModel: makeViewModel(),
+            onStartDictation: { started, _ in
+                mode = started
+                return true
+            },
+            onCancelDictation: {
+                cancellations += 1
+                mode = nil
+                XCTAssertEqual(published.count, 2)
+                published.forEach { $0.notifyCancelledByUI() }
+            },
+            onManagersChanged: { published = $0 },
+            recordingMode: { mode },
+            onHotkeyConflict: { _, _ in })
+        let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+        startProvisionalTake(on: owner, flags: .maskControl)
+        XCTAssertEqual(owner.holdWindowElapsedForTesting(), [])
+        coordinator.stopAll()
+
+        coordinator.setupDictationHotkeys(plan: plan) { manager in
+            manager.setPhysicalFlagsProviderForTesting { [.maskControl, .maskAlternate, .maskCommand] }
+            return true
+        }
+        XCTAssertEqual(cancellations, 1)
+        XCTAssertEqual(published.count, 2)
+        for (manager, flag) in zip(published, [CGEventFlags.maskControl, .maskAlternate]) {
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_600)
+            XCTAssertEqual(manager.modifierFlagsChangedOutputsForTesting(flags: flag, timestampMs: 1_800), [])
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
         }
     }
 
