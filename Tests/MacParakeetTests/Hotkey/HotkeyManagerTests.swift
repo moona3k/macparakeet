@@ -2960,6 +2960,32 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
+    func testHoldDeadlineWaitsForOwnerReleaseWhileOppositePeerIsDown() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let right = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 62)
+        let owner = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        let peer = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICERCTLKEYMASK))
+        for companion in [CGEventFlags(), .maskShift] {
+            for duration: UInt64 in [399, 400] {
+                let manager = HotkeyManager(trigger: left, peerTriggers: [right])
+                func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                    manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+                }
+                if !companion.isEmpty { _ = change(companion, 56, 800) }
+                _ = change([owner, companion], 59, 1_000)
+                XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                if duration < 400 { XCTAssertEqual(change([owner, peer, companion], 62, 1_250), []) }
+                XCTAssertEqual(
+                    manager.holdWindowElapsedForTesting(flags: [peer, companion]),
+                    [.scheduleHoldWindow(milliseconds: 100)])
+                if duration >= 400 { XCTAssertEqual(change([owner, peer, companion], 62, 1_250), []) }
+                let up = change([peer, companion], 59, 1_000 + duration)
+                let discard = HotkeyGestureController.Output.discardRecording(showReadyPill: companion.isEmpty)
+                XCTAssertTrue(up.contains(duration < 400 ? discard : .stopRecording))
+            }
+        }
+    }
+
     func testModifiedHoldTimerRequiresTheTriggerEvenWhenOppositeSideIsAPeer() {
         let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
         let right = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 62)
@@ -2977,8 +3003,8 @@ final class HotkeyManagerTests: XCTestCase {
                 XCTAssertEqual(timer, [])
                 XCTAssertTrue(release.contains(.stopRecording))
             } else {
-                XCTAssertTrue(timer.contains(.discardRecording(showReadyPill: false)))
-                XCTAssertEqual(release, [])
+                XCTAssertEqual(timer, [.scheduleHoldWindow(milliseconds: 100)])
+                XCTAssertTrue(release.contains(.discardRecording(showReadyPill: false)))
             }
         }
     }

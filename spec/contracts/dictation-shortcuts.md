@@ -131,8 +131,11 @@ and that one shortcut's use never silently ends another's take.
   the trigger up before its release event arrives. This requires continuous
   monitoring and no interference. At startup, only a bare press can wait,
   without starting capture. At the hold deadline, provisional audio can
-  wait with or without pre-held modifiers. A timeout, a re-press, interference
-  or a monitoring gap cancels the wait and discards any provisional audio.
+  wait with or without pre-held modifiers. The owner's side can be up
+  while the opposite side stays down for a configured peer. In that case
+  wait for the owner's release even though the generic flag is still set.
+  A timeout, a re-press, interference or a monitoring gap cancels the wait
+  and discards any provisional audio.
 - Delayed releases of inherited companions neither end nor extend the wait.
   A release event queued before a timer snapshot cannot restore a companion
   the timer saw released. A subsequent press still interrupts the take.
@@ -160,13 +163,20 @@ and that one shortcut's use never silently ends another's take.
 
 ### Ownership, Escape, and discard
 
-- Replacing or suspending listeners silently discards a provisional hold
-  with pre-held modifiers. A replacement cannot confirm the old press
-  from the recording mode alone. For a confirmed take, only the matching
-  owner can inherit its existing companion exemptions. The replacement
+- Before replacing or suspending listeners, stop the tap and use the first
+  queued modifier release to settle the held take. Its timestamp still
+  determines the duration if the timer saw a later press. A short press
+  on a shared binding discards audio without arming a new listener.
+  Without a queued release, discard a provisional hold with pre-held
+  modifiers. A replacement cannot confirm the old press from recording
+  mode alone. For a confirmed take, only the matching owner can inherit
+  its existing companion exemptions. The replacement
   checks those exemptions against its first keyboard snapshot. Publish
   all replacement listeners before reconciling resumed recordings so a
   cancellation reaches every listener and preserves the Undo countdown.
+  If rebinding or installation failure leaves a held take without its
+  owner, end the take before showing any alert. Failure to install a
+  different shortcut does not end the owner's take.
 
 - A hold-to-talk recording can only resume its owning shortcut after mode sync
   or listener refresh; another trigger's release must not stop it. Ordinary
@@ -309,6 +319,7 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 - `testDelayedCompanionReleaseKeepsOriginalReleaseWindow`,
   `testQueuedCompanionReleasesDoNotRestoreTimerRevokedExemptions`,
   `testBareTapReleasedBeforeStartupWaitsWithoutStartingCapture`,
+  `testHoldDeadlineWaitsForOwnerReleaseWhileOppositePeerIsDown`,
   `testBareModifierHoldWaitsForReleaseInFlight` and
   `testDelayedShortModifierReleaseOverridesTimerConfirmationBeforeRepress`
   cover delayed releases. `testReplacementListenerTracksGenericOnlyFlagsWhenSessionConfirmsConfiguredSide`
@@ -317,7 +328,9 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   and `testHoldTimerTracksInheritedShiftSeparatelyFromItsOppositePeer` check
   the lifetime of a companion exemption. The coordinator covers listener
   replacement in `testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds`,
-  `testReplacementCancellationReachesAllListenersExactlyOnce`
+  `testReplacementCancellationReachesAllListenersExactlyOnce`,
+  `testRefreshUsesFirstQueuedModifierReleaseAfterTimerPromotion`,
+  `testFailedReplacementStopsOnlyWhenTheHeldOwnerIsMissing`
   and `testReplacementListenerRestoresOnlyStillHeldCompanionsForConfirmedOwner`.
 
 The coordinator tests deliver every physical event to all managers with combined

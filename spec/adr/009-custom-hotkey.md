@@ -212,15 +212,19 @@ Use the duration of the original press when its release is delivered,
 even after timer confirmation. Short modified presses discard silently.
 Short bare presses retain their double-tap behavior. A replacement listener
 uses the same side evidence as the timer to recognize an ongoing hold.
+If only the opposite side remains down for a peer, wait for the owner's
+release just as when the generic modifier flag clears.
 
 Process queued releases before sampling the keyboard. An observed companion
 release ends its exemption, even when only a timer saw it and a peer still
 holds the opposite side. If the tap reports an interruption, a held snapshot
 cannot rule out a release and re-press during the gap. A shared shortcut
 with pre-held modifiers therefore needs a fresh press if it was still
-unconfirmed. Discard provisional audio silently. When listeners change
-during a confirmed hold, transfer the existing exemptions to the matching
-owner and recheck them against the current keyboard state.
+unconfirmed. Discard provisional audio silently. When listeners change,
+resolve the first modifier release already queued by the old tap before
+transferring a hold. Otherwise, transfer a confirmed hold's exemptions
+to its matching owner and recheck them against the current keyboard state.
+If the owner cannot install, end the hold before displaying the alert.
 
 See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)
 for side detection, recovery and peer handling.

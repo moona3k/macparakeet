@@ -40,6 +40,7 @@ public final class HotkeyManager {
     /// forwards each event here, to the main thread, for gesture processing
     /// (#1142). All state below is main-thread only.
     private var backgroundTap: BackgroundEventTap?
+    private var tapRelay: HotkeyTapRelay?
     /// Bumped on every start and stop so events forwarded by an earlier tap
     /// are dropped instead of driving the current session.
     private var tapGeneration: UInt64 = 0
@@ -197,6 +198,7 @@ public final class HotkeyManager {
         }
 
         backgroundTap = tap
+        tapRelay = relay
         processedInterruptions = 0
         return true
     }
@@ -209,6 +211,7 @@ public final class HotkeyManager {
     public func stop() {
         backgroundTap?.stop()
         backgroundTap = nil
+        tapRelay = nil
         tapGeneration &+= 1
         startupTimer?.cancel()
         holdTimer?.cancel()
@@ -343,8 +346,13 @@ public final class HotkeyManager {
             guard let changedKeyCode, newSides.isEmpty,
                 !recoveredTriggerIsContaminated(flags: flags)
             else { return interruptModifierGesture() }
-            if targetModifierWasPressed, releasedCompanion(changedKeyCode, in: flags) { return [] }
-            guard !flags.contains(mask),
+            if targetModifierWasPressed,
+                releasedCompanion(changedKeyCode, in: flags)
+                    || (ownsHeldTake && peerInput.claimsModifierKeyCode(changedKeyCode))
+            {
+                return []
+            }
+            guard modifierReleasedInSnapshot(flags, mask: mask),
                 modifierEventIdentifiesTrigger(flags: flags, changedKeyCode: changedKeyCode)
             else { return interruptModifierGesture() }
         }
@@ -493,6 +501,18 @@ public final class HotkeyManager {
         return gestureMode == .singleTapToggle ? [] : gestureController.interrupted()
     }
 
+    private func modifierReleasedInSnapshot(_ flags: CGEventFlags, mask: CGEventFlags) -> Bool {
+        if !flags.contains(mask) { return true }
+        // A held peer can keep the family flag set after the owner's key-up.
+        // Missing side bits alone are not positive evidence of release.
+        guard ownsHeldTake, let code = trigger.modifierKeyCode,
+            let opposite = HotkeyTrigger.oppositeModifierKeyCode(for: code),
+            peerInput.claimsModifierKeyCode(opposite)
+        else { return false }
+        return ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: opposite)
+            && !ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: code)
+    }
+
     private func modifierEventIdentifiesTrigger(flags: CGEventFlags, changedKeyCode: UInt16?) -> Bool {
         if let keyCode = trigger.modifierKeyCode {
             if let changedKeyCode { return changedKeyCode == keyCode }
@@ -615,6 +635,15 @@ public final class HotkeyManager {
         let outputs = modifierKeyUpOutputs(keyCode: keyCode, timestampMs: timestampMs)
         rememberRecordingState(for: outputs)
         return outputs
+    }
+
+    /// Enqueue on the real relay without yielding main to its delivery block.
+    func queueModifierChangeForTesting(flags: CGEventFlags, code: UInt16, timestampMs: UInt64) {
+        let relay = tapRelay ?? HotkeyTapRelay(manager: self, generation: tapGeneration, trigger: trigger)
+        tapRelay = relay
+        let event = KeyEventSnapshot(
+            type: .flagsChanged, keyCode: Int64(code), flags: flags, timestamp: timestampMs * 1_000_000)
+        relay.forward(.key(event))
     }
 
     /// Runs one physical event through the same path as a live tap, callbacks
@@ -1006,9 +1035,25 @@ public final class HotkeyManager {
             && (preheld.pressStartedMs != nil || preheld.awaitingReleaseEvent)
     }
 
-    var confirmedModifiersForRefresh: PreheldModifiers? {
-        guard ownsHeldTake, preheld.pressStartedMs != nil, !gestureController.hasPendingTriggerPress else { return nil }
-        return preheld
+    enum RefreshDecision {
+        case resume(PreheldModifiers?)
+        case discard
+        case stop
+    }
+
+    func stopForRefresh() -> RefreshDecision {
+        // Stop waits for in-flight callbacks. Inspect their queued releases
+        // before stop() invalidates the relay and clears the gesture.
+        backgroundTap?.stop()
+        backgroundTap = nil
+        defer { stop() }
+        guard ownsHeldTake else { return .resume(nil) }
+        if let release = tapRelay?.firstPendingReleaseMs {
+            let outputs = releaseModifier(timestampMs: release)
+            return outputs.contains(.stopRecording) ? .stop : .discard
+        }
+        if hasProvisionalHoldRequiringContinuity { return .discard }
+        return .resume(preheld.pressStartedMs == nil ? nil : preheld)
     }
 
     func resumeConfirmedHold(with modifiers: PreheldModifiers) {
@@ -1602,8 +1647,9 @@ public final class HotkeyManager {
                 }
             } else if trigger.kind == .modifier, trigger != .fn {
                 let flags = suppliedFlags ?? physicalFlagsProvider()
-                if gestureMode == .doubleTapAndHold, let mask = targetMask,
-                    preheld.pressStartedMs != nil || preheld.awaitingReleaseEvent || !flags.contains(mask)
+                let released = targetMask.map { modifierReleasedInSnapshot(flags, mask: $0) } ?? false
+                if gestureMode == .doubleTapAndHold,
+                    preheld.pressStartedMs != nil || preheld.awaitingReleaseEvent || released
                 {
                     let continuous =
                         continuousDelivery
@@ -1612,7 +1658,7 @@ public final class HotkeyManager {
                     // A bare tap can arm hands-free even before capture starts.
                     let pendingBareTap = timer == .startup && !ownsHeldTake && preheld.pressStartedMs == nil
                     if pendingBareTap || (timer == .hold && ownsHeldTake),
-                        !flags.contains(mask), !recoveredTriggerIsContaminated(flags: flags)
+                        released, !recoveredTriggerIsContaminated(flags: flags)
                     {
                         // The session can show key-up before its event reaches the relay.
                         // Give that timestamp one bounded delivery window. Never promote
@@ -1747,6 +1793,12 @@ fileprivate enum HotkeyTapEvent: Sendable {
 private final class HotkeyTapRelay: @unchecked Sendable {
     private let generation: UInt64
     private let trigger: HotkeyTrigger
+    // Only keep release timestamps until main receives the matching event.
+    // The tap thread must never wait for main to process a gesture.
+    private let releaseLock = NSLock()
+    private var pendingReleases: [UInt64] = []
+    var firstPendingReleaseMs: UInt64? { releaseLock.withLock { pendingReleases.first } }
+
     /// Tap thread only.
     private var filter: HotkeyTapFilter
     /// Read on the main thread only.
@@ -1778,9 +1830,22 @@ private final class HotkeyTapRelay: @unchecked Sendable {
         return shouldSwallow ? nil : Unmanaged.passUnretained(event)
     }
 
-    private func forward(_ tapEvent: HotkeyTapEvent) {
-        // Never wait on the main thread from here: that is the stall #1142 removes.
+    func forward(_ tapEvent: HotkeyTapEvent) {
+        let release: Bool
+        if case .key(let event) = tapEvent, event.type == .flagsChanged,
+            trigger.kind == .modifier, trigger != .fn,
+            let mask = ModifierKeyMatcher.mask(for: trigger.modifierName),
+            !ModifierKeyMatcher.tracksModifierPress(
+                flags: event.flags, mask: mask, keyCode: trigger.modifierKeyCode,
+                changedKeyCode: UInt16(truncatingIfNeeded: event.keyCode), previouslyPressed: true)
+        {
+            releaseLock.withLock { pendingReleases.append(event.timestamp / 1_000_000) }
+            release = true
+        } else {
+            release = false
+        }
         DispatchQueue.main.async { [self] in
+            if release { _ = releaseLock.withLock { pendingReleases.removeFirst() } }
             guard let manager, manager.isCurrentTap(generation) else { return }
             manager.process(tapEvent)
         }

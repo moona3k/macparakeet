@@ -17,6 +17,7 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
         settingsViewModel: SettingsViewModel,
         onStartDictation: @escaping (FnKeyStateMachine.RecordingMode, Bool?) -> Bool = { _, _ in true },
         onDiscardRecording: @escaping (Bool) -> Void = { _ in },
+        onStopDictation: @escaping () -> Void = {},
         onCancelDictation: @escaping () -> Void = {},
         onManagersChanged: @escaping ([HotkeyManager]) -> Void = { _ in },
         recordingMode: @escaping () -> FnKeyStateMachine.RecordingMode? = { nil },
@@ -27,7 +28,7 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
         AppHotkeyCoordinator(
             settingsViewModel: settingsViewModel,
             onStartDictation: onStartDictation,
-            onStopDictation: {},
+            onStopDictation: onStopDictation,
             onCancelDictation: onCancelDictation,
             onDiscardRecording: onDiscardRecording,
             onReadyForSecondTap: {},
@@ -886,6 +887,80 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
             coordinator.stopAll()
             coordinator.stopAll()
             XCTAssertEqual(discards, confirmed ? [] : [false])
+        }
+    }
+
+    func testFailedReplacementStopsOnlyWhenTheHeldOwnerIsMissing() throws {
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(
+            handsFree: .control, pushToTalk: .control, alternateHandsFree: .option, alternatePushToTalk: .option)
+        for failed in [0, 1] {
+            var stops = 0
+            var unavailable = 0
+            var published: [HotkeyManager] = []
+            let coordinator = makeCoordinator(
+                settingsViewModel: makeViewModel(),
+                onStopDictation: { stops += 1 },
+                onManagersChanged: { published = $0 },
+                recordingMode: { stops == 0 ? .holdToTalk : nil },
+                onHotkeyUnavailable: {
+                    XCTAssertEqual(stops, failed == 0 ? 1 : 0)
+                    unavailable += 1
+                },
+                onHotkeyConflict: { _, _ in })
+            let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+            startProvisionalTake(on: owner, flags: .maskControl)
+            XCTAssertEqual(owner.holdWindowElapsedForTesting(), [])
+            coordinator.stopAll()
+
+            var index = 0
+            coordinator.setupDictationHotkeys(plan: plan) { manager in
+                defer { index += 1 }
+                manager.setPhysicalFlagsProviderForTesting { .maskControl }
+                return index != failed
+            }
+            XCTAssertEqual(unavailable, 1)
+            XCTAssertEqual(published.count, 1)
+            XCTAssertEqual(stops, failed == 0 ? 1 : 0)
+            let survivor = try XCTUnwrap(published.first)
+            let release = survivor.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_600)
+            if failed == 0 {
+                XCTAssertEqual(release, [])
+                startProvisionalTake(on: survivor, flags: .maskAlternate)
+            } else {
+                XCTAssertTrue(release.contains(.stopRecording))
+            }
+        }
+    }
+
+    func testRefreshUsesFirstQueuedModifierReleaseAfterTimerPromotion() {
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(handsFree: .control, pushToTalk: .control)
+        for (duration, modified) in [(UInt64(399), true), (400, true), (399, false), (400, false)] {
+            var stops = 0
+            var discards: [Bool] = []
+            let coordinator = makeCoordinator(
+                settingsViewModel: makeViewModel(),
+                onDiscardRecording: { discards.append($0) },
+                onStopDictation: { stops += 1 },
+                onHotkeyConflict: { _, _ in })
+            let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+            if modified {
+                _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+            }
+            _ = owner.modifierFlagsChangedOutputsForTesting(
+                flags: modified ? [.maskControl, .maskShift] : .maskControl, timestampMs: 1_000, changedKeyCode: 59)
+            let started = owner.startupDebounceElapsedForTesting()
+            XCTAssertEqual(started, [.startRecording(mode: .holdToTalk)])
+            deliver(started, to: owner)
+            if modified {
+                owner.queueModifierChangeForTesting(flags: .maskControl, code: 56, timestampMs: 1_300)
+            }
+            owner.queueModifierChangeForTesting(flags: [], code: 59, timestampMs: 1_000 + duration)
+            owner.queueModifierChangeForTesting(flags: .maskControl, code: 59, timestampMs: 1_405)
+            XCTAssertEqual(owner.holdWindowElapsedForTesting(flags: .maskControl), [])
+            coordinator.stopAll()
+            coordinator.stopAll()
+            XCTAssertEqual(discards, duration < 400 ? [false] : [])
+            XCTAssertEqual(stops, duration < 400 ? 0 : 1)
         }
     }
 

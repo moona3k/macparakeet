@@ -312,18 +312,8 @@ final class AppHotkeyCoordinator {
     }
 
     func setupDictationHotkeys(plan: DictationHotkeyPlan, installTap: (HotkeyManager) -> Bool) {
-        if let conflict = plan.conflict {
-            onHotkeyConflict(conflict.trigger, conflict.conflicts)
-        }
-
-        var activeRecordingMode = dictationRecordingModeProvider()
-        // A held take whose shortcut was rebound mid-take has no manager left
-        // to see its release. Finish it as that release would.
-        let heldTakeLostItsOwner = !Self.heldOwnerSurvivesRefresh(
-            activeDictationHotkey, activeMode: activeRecordingMode, in: plan)
-        if heldTakeLostItsOwner {
-            activeRecordingMode = nil
-        }
+        var installationFailed = false
+        let activeRecordingMode = dictationRecordingModeProvider()
         if activeRecordingMode == nil {
             activeDictationHotkey = nil
         }
@@ -335,7 +325,7 @@ final class AppHotkeyCoordinator {
             let manager = makeDictationHotkeyManager(
                 spec: spec, in: plan, resumeMode: shouldResume ? activeRecordingMode : nil)
             guard installTap(manager) else {
-                onHotkeyUnavailable()
+                installationFailed = true
                 return nil
             }
             if shouldResume {
@@ -347,6 +337,11 @@ final class AppHotkeyCoordinator {
             onAnyHotkeyEnabled()
             return (spec: spec, manager: manager)
         }
+        // A rebind and an installation failure both leave a held take
+        // without a listener to handle its release.
+        let installed = DictationHotkeyPlan(specs: entries.map(\.spec), conflict: plan.conflict)
+        let heldTakeLostItsOwner = !Self.heldOwnerSurvivesRefresh(
+            activeDictationHotkey, activeMode: activeRecordingMode, in: installed)
         suspendedModifiers = nil
         dictationHotkeyEntries = entries
         let managers = entries.map(\.manager)
@@ -360,25 +355,41 @@ final class AppHotkeyCoordinator {
             manager.reconcileKeyboardState()
         }
         if heldTakeLostItsOwner {
+            activeDictationHotkey = nil
+            resetDictationHotkeyGestures()
             onStopDictation()
+        }
+        // Both callbacks can present modal alerts. Resolve the take first.
+        if installationFailed { onHotkeyUnavailable() }
+        if let conflict = plan.conflict {
+            onHotkeyConflict(conflict.trigger, conflict.conflicts)
         }
     }
 
     private func stopDictationHotkeys() {
-        // A replacement listener cannot prove how long the old press lasted.
-        // Discard before setup reads the flow mode and tries to resume it.
-        let discard = dictationHotkeyEntries.contains { $0.manager.hasProvisionalHoldRequiringContinuity }
-        if let owner = activeDictationHotkey,
-            let entry = dictationHotkeyEntries.first(where: { $0.spec.trigger == owner.trigger })
-        {
-            suspendedModifiers = entry.manager.confirmedModifiersForRefresh
+        var decision: HotkeyManager.RefreshDecision?
+        for entry in dictationHotkeyEntries {
+            if entry.spec.trigger == activeDictationHotkey?.trigger
+                || entry.manager.hasProvisionalHoldRequiringContinuity
+            {
+                decision = entry.manager.stopForRefresh()
+            } else {
+                entry.manager.stop()
+            }
         }
-        dictationHotkeyEntries.forEach { $0.manager.stop() }
         dictationHotkeyEntries = []
         onDictationHotkeyManagersChanged([])
-        if discard {
+        switch decision {
+        case .discard:
             activeDictationHotkey = nil
             onDiscardRecording(false)
+        case .stop:
+            activeDictationHotkey = nil
+            onStopDictation()
+        case .resume(let modifiers):
+            suspendedModifiers = modifiers
+        case nil:
+            break
         }
     }
 
