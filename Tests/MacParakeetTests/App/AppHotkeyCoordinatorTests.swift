@@ -885,6 +885,38 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
         }
     }
 
+    func testReplacementListenerRestoresOnlyStillHeldCompanionsForConfirmedOwner() {
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(handsFree: .control, pushToTalk: .control)
+        let held: CGEventFlags = [.maskControl, .maskShift]
+        for released in [false, true] {
+            let coordinator = makeCoordinator(settingsViewModel: makeViewModel(), onHotkeyConflict: { _, _ in })
+            let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+            _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+            _ = owner.modifierFlagsChangedOutputsForTesting(flags: held, timestampMs: 1_000, changedKeyCode: 59)
+            let started = owner.startupDebounceElapsedForTesting()
+            XCTAssertEqual(started, [.startRecording(mode: .holdToTalk)])
+            deliver(started, to: owner)
+            XCTAssertEqual(owner.holdWindowElapsedForTesting(flags: held), [])
+            if released {
+                let shiftUp = owner.modifierFlagsChangedOutputsForTesting(
+                    flags: .maskControl, timestampMs: 1_450, changedKeyCode: 56)
+                XCTAssertEqual(shiftUp, [])
+            }
+            coordinator.stopAll()
+            let replacement = coordinator.makeDictationHotkeyManager(
+                spec: plan.specs[0], in: plan, resumeMode: .holdToTalk)
+            let recovery = replacement.recoverFromDisabledTapForTesting(flags: held, timestampMs: 1_500)
+            if released {
+                XCTAssertTrue(recovery.contains(.cancelRecording))
+            } else {
+                XCTAssertEqual(recovery, [])
+                let release = replacement.modifierFlagsChangedOutputsForTesting(
+                    flags: .maskShift, timestampMs: 1_600, changedKeyCode: 59)
+                XCTAssertTrue(release.contains(.stopRecording))
+            }
+        }
+    }
+
     func testDiscardedProvisionalTakeLeavesTheOtherShortcutAbleToStart() {
         let plan = AppHotkeyCoordinator.dictationHotkeyPlan(
             handsFree: .control, pushToTalk: .control, alternateHandsFree: .option, alternatePushToTalk: .option)

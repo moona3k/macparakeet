@@ -96,8 +96,7 @@ and that one shortcut's use never silently ends another's take.
 - These pre-held modifiers may stay down or be released. Pressing one again,
   adding a side or pressing another key interrupts the gesture unless the
   held-take peer rules below apply. Recovery preserves ongoing exemptions
-  without granting new ones to an active press. If the trigger is still
-  held, recovery keeps the original deadline only for a clean press.
+  without granting new ones to an active press.
 - Recovery interrupts a modifier or modifier-only chord as soon as it
   detects interference. It cancels pending timers, silently discards a
   provisional take or cancels a confirmed hold. A later release does
@@ -109,12 +108,16 @@ and that one shortcut's use never silently ends another's take.
   A modifier-only chord must still match in full, with the held-take peer
   exemptions below. Passive Fn uses its own admission rules.
 - A timer that sees a companion released revokes its exemption for the
-  rest of that press. A delayed release event remains harmless. A later
-  press needs its own peer exemption.
+  rest of that press, even if a peer holds the opposite side. A delayed
+  release event remains harmless. A later press needs its own peer exemption.
 - Timer checks run behind input already queued on the main thread, so a
   delivered release can use its event timestamp. If both release and
   re-press are entirely missed between observations, identical snapshots
-  cannot distinguish them from one continuous hold.
+  cannot distinguish them from one continuous hold. When the event tap
+  reports a gap during an unconfirmed modified press on a shared binding,
+  cancel the pending start or discard provisional audio silently. Even a
+  clean held snapshot cannot confirm or restart the old deadline. A new
+  press after release can start normally.
 - If recovery finds the trigger up, a modified hold can finish normally
   only if it was already confirmed and no recovery snapshot showed
   interference. Cancel an interrupted hold even if the extra modifier
@@ -133,7 +136,9 @@ and that one shortcut's use never silently ends another's take.
 
 - Replacing or suspending listeners silently discards a provisional hold
   with pre-held modifiers. A replacement cannot confirm the old press
-  from the recording mode alone.
+  from the recording mode alone. For a confirmed take, only the matching
+  owner can inherit its existing companion exemptions. The replacement
+  checks those exemptions against its first keyboard snapshot.
 
 - A hold-to-talk recording can only resume its owning shortcut after mode sync
   or listener refresh; another trigger's release must not stop it. Ordinary
@@ -254,7 +259,7 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 
 - `HotkeyManagerTests` covers the pre-held exception in
   `testPreheldModifierAllowsPushToTalkOnlyAfter100msAndCanBeReleased`,
-  recovery in `testModifiedHoldRecoveryKeepsOriginalDeadline` and
+  recovery in `testRecoveryCannotConfirmAProvisionalModifiedHoldFromAnIdenticalSnapshot` and
   `testModifiedHoldRecoveryDetectsSecondControlEvenIfReleasedFirst`, missed
   releases in `testMissedModifiedReleasePreservesInterruptionAcrossRecoveries`
   and `testMissedModifiedReleaseRequiresConfirmedHoldAndCleanSnapshot`, and
@@ -263,15 +268,17 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   `testBareModifierIgnoresChordUntilReleasedAndAcceptsNextPress` and
   `testStaleSideBitOnHyperReleaseDoesNotSwallowNextPress`.
 - `HotkeyManagerTests` checks recovery before startup in
-  `testRecoveryInterruptsPendingPressBeforeCaptureUnlessCompanionWasInherited`
+  `testRecoveryPreservesInheritedCompanionBeforeCaptureOnlyForHoldOnlyMode`
   and timer ordering in `testModifiedPressTimersCheckForMissedReleaseBeforeRecovery`.
   `testSideSpecificTimersRejectStaleGenericControlAfterLeftControlRelease`,
   `testGenericOnlyModifierTimerRequiresIndependentEvidenceOfTheConfiguredSide`
   and `testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers` cover
   the timer snapshots.
 - `testModifiedHoldTimerRemembersCompanionReleaseEvenIfBothEventsWereMissed`
-  checks the lifetime of a companion exemption. The coordinator covers
-  listener replacement in `testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds`.
+  and `testHoldTimerTracksInheritedShiftSeparatelyFromItsOppositePeer` check
+  the lifetime of a companion exemption. The coordinator covers listener
+  replacement in `testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds`
+  and `testReplacementListenerRestoresOnlyStillHeldCompanionsForConfirmedOwner`.
 
 The coordinator tests deliver every physical event to all managers with combined
 flags, in both delivery orders, for each owner trigger kind, and assert no

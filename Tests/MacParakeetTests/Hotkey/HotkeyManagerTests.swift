@@ -2639,9 +2639,6 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
         manager.syncRecordingMode(.holdToTalk)
         XCTAssertEqual(change(.maskControl, 56, 1_250), [])
-        XCTAssertEqual(
-            manager.recoverFromDisabledTapForTesting(flags: .maskControl, timestampMs: 1_275),
-            [.scheduleHoldWindow(milliseconds: 225)])
         let up = change([], 59, 1_300)
         XCTAssertTrue(up.contains(.discardRecording(showReadyPill: false)))
         XCTAssertFalse(up.contains(.showReadyForSecondTap))
@@ -2678,7 +2675,7 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertTrue(second.contains(.cancelRecording))
     }
 
-    func testRecoveryInterruptsPendingPressBeforeCaptureUnlessCompanionWasInherited() {
+    func testRecoveryPreservesInheritedCompanionBeforeCaptureOnlyForHoldOnlyMode() {
         let flags: CGEventFlags = [.maskControl, .maskShift]
         for mode in [HotkeyGestureController.Mode.doubleTapAndHold, .holdOnly] {
             for inherited in [true, false] {
@@ -2690,11 +2687,12 @@ final class HotkeyManagerTests: XCTestCase {
                 _ = manager.modifierFlagsChangedOutputsForTesting(
                     flags: inherited ? flags : .maskControl, timestampMs: 1_100, changedKeyCode: 59)
                 let recovery = manager.recoverFromDisabledTapForTesting(flags: flags, timestampMs: 1_150)
-                if inherited {
+                if inherited && mode == .holdOnly {
                     XCTAssertEqual(recovery, [])
                     XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
                 } else {
-                    // A configured peer only gets an exemption once capture has started.
+                    // A new peer cannot excuse input before capture, and a shared
+                    // modified press cannot reuse a deadline from before recovery.
                     XCTAssertEqual(recovery, [.cancelStartupDebounce, .cancelHoldWindow])
                     XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
                     XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
@@ -2826,7 +2824,7 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
-    func testModifiedHoldRecoveryKeepsOriginalDeadline() {
+    func testRecoveryCannotConfirmAProvisionalModifiedHoldFromAnIdenticalSnapshot() {
         let flags: CGEventFlags = [.maskControl, .maskShift]
         for recoveryMs: UInt64 in [1_250, 1_500] {
             let manager = makeManager(trigger: .control)
@@ -2834,16 +2832,43 @@ final class HotkeyManagerTests: XCTestCase {
             _ = manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: 1_100, changedKeyCode: 59)
             XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
             manager.syncRecordingMode(.holdToTalk)
+            // Control could have gone up and back down while the tap was disabled.
             let recovery = manager.recoverFromDisabledTapForTesting(flags: flags, timestampMs: recoveryMs)
-            if recoveryMs < 1_500 {
-                XCTAssertEqual(recovery, [.scheduleHoldWindow(milliseconds: 250)])
-                XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
-            } else {
-                XCTAssertEqual(recovery, [])
+            XCTAssertEqual(
+                recovery, [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+            let release = manager.modifierFlagsChangedOutputsForTesting(
+                flags: .maskShift, timestampMs: 1_600, changedKeyCode: 59)
+            XCTAssertEqual(release, [])
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: 1_750, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        }
+    }
+
+    func testHoldTimerTracksInheritedShiftSeparatelyFromItsOppositePeer() {
+        let peer = HotkeyTrigger(kind: .modifier, modifierName: "shift", keyCode: nil, modifierKeyCode: 60)
+        let left = sideSpecificFlags(CGEventFlags.maskShift.rawValue, leftShiftMask)
+        let right = sideSpecificFlags(CGEventFlags.maskShift.rawValue, rightShiftMask)
+        let both: CGEventFlags = [left, right, .maskControl]
+        for leftReleased in [false, true] {
+            let manager = HotkeyManager(trigger: .control, peerTriggers: [peer])
+            func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
             }
-            let typing = manager.modifierKeyDownOutputsForTesting(keyCode: 8, timestampMs: 1_800)
-            XCTAssertTrue(typing.contains(.cancelRecording))
-            XCTAssertFalse(typing.contains(.discardRecording(showReadyPill: false)))
+            _ = change(left, 56, 1_000)
+            _ = change([left, .maskControl], 59, 1_100)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(change(both, 60, 1_300), [])
+            // No left Shift release was delivered. Only the timer can see it.
+            let snapshot: CGEventFlags = leftReleased ? [right, .maskControl] : both
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(flags: snapshot), [])
+            if leftReleased {
+                XCTAssertTrue(change(both, 56, 1_600).contains(.cancelRecording))
+                XCTAssertFalse(change([left, right], 59, 1_700).contains(.stopRecording))
+            } else {
+                XCTAssertEqual(change([left, .maskControl], 60, 1_600), [])
+                XCTAssertTrue(change(left, 59, 1_700).contains(.stopRecording))
+            }
         }
     }
 

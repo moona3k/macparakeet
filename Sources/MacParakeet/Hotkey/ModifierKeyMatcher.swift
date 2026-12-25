@@ -189,6 +189,9 @@ struct PreheldModifiers {
         .maskControl, .maskAlternate, .maskShift, .maskCommand, .maskSecondaryFn,
     ]
     private var downSince: [UInt64: UInt64] = [:]
+    // Include timer snapshots in side transitions without advancing the
+    // manager's flagsChanged history ahead of queued key events.
+    private var lastObservedFlags: CGEventFlags = []
     // Keep the original set so a delayed key-up remains harmless even
     // after a timer snapshot has already revoked the exemption.
     private(set) var inherited: CGEventFlags = []
@@ -198,9 +201,11 @@ struct PreheldModifiers {
     /// Returns newly pressed sides not claimed by another shortcut.
     @discardableResult
     mutating func observe(
-        from previous: CGEventFlags, to flags: CGEventFlags, changedKeyCode: UInt16?,
+        _ flags: CGEventFlags, changedKeyCode: UInt16?,
         timestampMs: UInt64, heldPeers: HotkeyPeerInputPolicy
     ) -> CGEventFlags {
+        let previous = lastObservedFlags
+        lastObservedFlags = flags
         var added = flags.subtracting(previous)
         var unclaimedSides: CGEventFlags = []
         // A second side can come down without changing the generic flag.

@@ -197,10 +197,13 @@ side-specific trigger, a generic flag alone cannot establish that the configured
 side is down. When side bits are absent, check that key in the combined session.
 
 Process queued releases before sampling the keyboard. An observed companion
-release ends its exemption, even when only a timer saw it. If both edges of
-a release and re-press are missed between observations, the state is
-indistinguishable from a continuous hold. Replacing a listener also loses
-the original deadline, so discard an unconfirmed modified take on teardown.
+release ends its exemption, even when only a timer saw it and a peer still
+holds the opposite side. If the tap reports an interruption, a held snapshot
+cannot rule out a release and re-press during the gap. A shared shortcut
+with pre-held modifiers therefore needs a fresh press if it was still
+unconfirmed. Discard provisional audio silently. When listeners change
+during a confirmed hold, transfer the existing exemptions to the matching
+owner and recheck them against the current keyboard state.
 
 See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)
 for side detection, recovery and peer handling.

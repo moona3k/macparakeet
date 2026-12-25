@@ -307,7 +307,7 @@ public final class HotkeyManager {
         var newSides: CGEventFlags = []
         if canHold {
             newSides = preheld.observe(
-                from: previousModifierFlags, to: flags, changedKeyCode: changedKeyCode,
+                flags, changedKeyCode: changedKeyCode,
                 timestampMs: timestampMs, heldPeers: ownsHeldTake ? peerInput : .none
             )
         }
@@ -966,6 +966,16 @@ public final class HotkeyManager {
         ownsHeldTake && preheld.pressStartedMs != nil && gestureController.hasPendingTriggerPress
     }
 
+    var confirmedModifiersForRefresh: PreheldModifiers? {
+        guard ownsHeldTake, preheld.pressStartedMs != nil, !gestureController.hasPendingTriggerPress else { return nil }
+        return preheld
+    }
+
+    func resumeConfirmedHold(with modifiers: PreheldModifiers) {
+        preheld = modifiers
+        resumeRecording(mode: .holdToTalk)
+    }
+
     /// Tracked modifier bits in `flags` held only for peer shortcuts.
     private func peerModifierFlags(in flags: CGEventFlags, excluding own: CGEventFlags) -> CGEventFlags {
         ownsHeldTake ? peerInput.claimedModifierFlags(in: flags, excluding: own) : []
@@ -1151,8 +1161,8 @@ public final class HotkeyManager {
             }
         }
 
-        // A clean pending press must keep its startup timer. The tap can be
-        // disabled during warm-mic restart, with no new press edge to rearm it.
+        // Preserve clean pending starts during warm-mic restart. A shared
+        // modified press needs continuous observation to qualify as a hold.
         if activeRecordingMode == nil {
             guard triggerPressed, gestureController.hasPendingTriggerPress else {
                 resetGestureState(flags: flags, triggerKeyPressed: triggerKeyPressed)
@@ -1174,19 +1184,13 @@ public final class HotkeyManager {
 
         let outputs: [HotkeyGestureController.Output]
         if triggerPressed {
-            if isModifierGesture, !bareTap {
-                // Check interference before preserving startup or confirming an overdue hold.
-                outputs = interruptModifierGesture()
-            } else {
-                guard ownsHeldTake, gestureMode == .doubleTapAndHold,
-                    gestureController.hasPendingTriggerPress, let start = preheld.pressStartedMs
-                else { return [] }
-                let elapsed = timestampMs >= start ? timestampMs - start : 0
-                outputs =
-                    elapsed >= UInt64(tapThresholdMs)
-                    ? gestureController.holdWindowElapsed()
-                    : [.scheduleHoldWindow(milliseconds: tapThresholdMs - Int(elapsed))]
-            }
+            // A release and re-press during downtime looks exactly like a
+            // continuous hold. Never carry the old deadline across that gap.
+            let lostContinuity =
+                gestureMode == .doubleTapAndHold && preheld.pressStartedMs != nil
+                && gestureController.hasPendingTriggerPress
+            guard isModifierGesture, !bareTap || lostContinuity else { return [] }
+            outputs = interruptModifierGesture()
         } else {
             // Recovery time cannot qualify a missed release as a completed hold.
             let invalidModifiedHold =
@@ -1396,7 +1400,7 @@ public final class HotkeyManager {
 
         let currentFlags = flags ?? physicalFlagsProvider()
         let newSides = preheld.observe(
-            from: previousModifierFlags, to: currentFlags, changedKeyCode: nil,
+            currentFlags, changedKeyCode: nil,
             timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
         )
         targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
@@ -1553,7 +1557,7 @@ public final class HotkeyManager {
                 }
                 if preheld.pressStartedMs != nil {
                     let newSides = preheld.observe(
-                        from: previousModifierFlags, to: flags, changedKeyCode: nil,
+                        flags, changedKeyCode: nil,
                         timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
                     )
                     guard newSides.isEmpty else { return interruptModifierGesture() }

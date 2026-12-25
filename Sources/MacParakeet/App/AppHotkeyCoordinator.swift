@@ -26,7 +26,10 @@ final class AppHotkeyCoordinator {
 
     private var dictationHotkeyEntries: [(spec: DictationHotkeyPlan.Spec, manager: HotkeyManager)] = []
     private weak var escapeHotkeyManager: HotkeyManager?
-    private var activeDictationHotkey: DictationHotkeyPlan.Spec?
+    private var activeDictationHotkey: DictationHotkeyPlan.Spec? {
+        didSet { suspendedModifiers = nil }
+    }
+    private var suspendedModifiers: PreheldModifiers?
     private var meetingHotkeyManager: GlobalShortcutManager?
     private var fileTranscriptionHotkeyManager: GlobalShortcutManager?
     private var youtubeTranscriptionHotkeyManager: GlobalShortcutManager?
@@ -337,6 +340,7 @@ final class AppHotkeyCoordinator {
             else { return nil }
             return (spec: spec, manager: manager)
         }
+        suspendedModifiers = nil
         dictationHotkeyEntries = entries
         configureEscapeHandling(
             entries.map(\.manager),
@@ -354,6 +358,11 @@ final class AppHotkeyCoordinator {
         // A replacement listener cannot prove how long the old press lasted.
         // Discard before setup reads the flow mode and tries to resume it.
         let discard = dictationHotkeyEntries.contains { $0.manager.hasProvisionalModifiedHold }
+        if let owner = activeDictationHotkey,
+            let entry = dictationHotkeyEntries.first(where: { $0.spec.trigger == owner.trigger })
+        {
+            suspendedModifiers = entry.manager.confirmedModifiersForRefresh
+        }
         dictationHotkeyEntries.forEach { $0.manager.stop() }
         dictationHotkeyEntries = []
         onDictationHotkeyManagersChanged([])
@@ -371,10 +380,7 @@ final class AppHotkeyCoordinator {
     ) -> HotkeyManager? {
         guard !spec.trigger.isDisabled else { return nil }
 
-        let manager = makeDictationHotkeyManager(spec: spec, in: plan)
-        if let resumeMode {
-            manager.resumeRecording(mode: resumeMode)
-        }
+        let manager = makeDictationHotkeyManager(spec: spec, in: plan, resumeMode: resumeMode)
 
         if manager.start() {
             if suppressUntilReset {
@@ -392,7 +398,8 @@ final class AppHotkeyCoordinator {
     /// must not interrupt a take that `spec` holds.
     func makeDictationHotkeyManager(
         spec: DictationHotkeyPlan.Spec,
-        in plan: DictationHotkeyPlan
+        in plan: DictationHotkeyPlan,
+        resumeMode: FnKeyStateMachine.RecordingMode? = nil
     ) -> HotkeyManager {
         let manager = HotkeyManager(
             trigger: spec.trigger,
@@ -437,6 +444,16 @@ final class AppHotkeyCoordinator {
         }
         manager.shouldCancelOnEscape = {
             UserDefaultsAppRuntimePreferences.escapeCancelsDictation()
+        }
+        // Restore only the confirmed owner's original exemptions before
+        // start() reconciles the replacement listener with the keyboard.
+        if resumeMode == .holdToTalk, let suspendedModifiers, let owner = activeDictationHotkey,
+            Self.shouldResumeDictationHotkey(spec, activeMode: resumeMode, activeHotkey: owner)
+        {
+            manager.resumeConfirmedHold(with: suspendedModifiers)
+            self.suspendedModifiers = nil
+        } else if let resumeMode {
+            manager.resumeRecording(mode: resumeMode)
         }
         return manager
     }
