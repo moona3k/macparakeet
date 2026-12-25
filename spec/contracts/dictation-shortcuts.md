@@ -20,8 +20,8 @@ and that one shortcut's use never silently ends another's take.
   app UserDefaults and post the existing role notification when one changes.
 - `AppHotkeyCoordinator.dictationHotkeyPlan` merges the primary pair, AI polish,
   and the additional pair into one accepted plan.
-  `makeDictationHotkeyManager(spec:in:)` builds one `HotkeyManager` per accepted
-  spec and configures it with every other accepted trigger as a peer.
+  `makeDictationHotkeyManager(spec:in:resumeMode:)` builds one `HotkeyManager`
+  per accepted spec and configures it with every other accepted trigger as a peer.
 - `HotkeyConflictPolicy` decides collisions for Settings, onboarding, and the
   coordinator's auxiliary shortcuts.
 - Settings > Capture > Dictation keeps the primary rows. Its Additional
@@ -113,11 +113,16 @@ and that one shortcut's use never silently ends another's take.
 - Timer checks run behind input already queued on the main thread, so a
   delivered release can use its event timestamp. If both release and
   re-press are entirely missed between observations, identical snapshots
-  cannot distinguish them from one continuous hold. When the event tap
-  reports a gap during an unconfirmed modified press on a shared binding,
-  cancel the pending start or discard provisional audio silently. Even a
-  clean held snapshot cannot confirm or restart the old deadline. A new
-  press after release can start normally.
+  cannot distinguish them from one continuous hold.
+- When one shortcut serves both hands-free and push-to-talk
+  (`doubleTapAndHold`), a gap reported by the event tap during an unconfirmed
+  press with pre-held modifiers cancels the pending start or silently discards
+  provisional audio. Even a clean held snapshot cannot confirm or restart
+  the old deadline. Release and press again to start a new take.
+- A dedicated push-to-talk shortcut (`holdOnly`) keeps its pending start
+  across a gap if the trigger remains down and recovery finds no interference.
+  Capture starts as an active hold with no provisional phase. Having other
+  shortcuts configured as peers does not change the gesture mode.
 - If recovery finds the trigger up, a modified hold can finish normally
   only if it was already confirmed and no recovery snapshot showed
   interference. Cancel an interrupted hold even if the extra modifier
