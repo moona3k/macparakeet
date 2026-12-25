@@ -163,17 +163,24 @@ and that one shortcut's use never silently ends another's take.
 
 ### Ownership, Escape, and discard
 
-- Before replacing or suspending listeners, stop the tap and use the first
-  queued modifier release to settle the held take. Its timestamp still
-  determines the duration if the timer saw a later press. A short press
-  on a shared binding discards audio without arming a new listener.
-  Without a queued release, discard a provisional hold with pre-held
-  modifiers. A replacement cannot confirm the old press from recording
-  mode alone. For a confirmed take, only the matching owner can inherit
-  its existing companion exemptions. The replacement
-  checks those exemptions against its first keyboard snapshot. Publish
-  all replacement listeners before reconciling resumed recordings so a
-  cancellation reaches every listener and preserves the Undo countdown.
+- When replacing or suspending listeners, finish a pending push-to-talk
+  stop immediately. Do not report the stop as cancelled or start another
+  audio tail.
+- Otherwise, stop the tap and use the first queued release that identifies
+  the trigger, including its side when configured. Another key's timestamp
+  cannot establish the hold duration. If a monitoring gap precedes the
+  release, discard a provisional hold that requires continuous monitoring.
+  A later gap does not invalidate an earlier release.
+- The release timestamp still determines the duration if the timer saw a
+  later press. A short press on a shared binding discards audio without
+  arming a double tap on the replacement listener. Without a matching
+  release, discard a provisional hold with pre-held modifiers.
+- A replacement cannot confirm the old press from recording mode alone.
+  For a confirmed take, only the matching owner can inherit its existing
+  companion exemptions. The replacement checks those exemptions against
+  its first keyboard snapshot. Publish all replacement listeners before
+  reconciling resumed recordings so a cancellation reaches every listener
+  and preserves the Undo countdown.
   If rebinding or installation failure leaves a held take without its
   owner, end the take before showing any alert. Failure to install a
   different shortcut does not end the owner's take.
@@ -316,6 +323,11 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   deadline. `testModifiedHoldDeadlineCannotBeatAQueuedTapInterruption` and
   `testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline` exercise
   callback ordering. `BackgroundEventTapTests` verifies interruption counting.
+- `testRefreshOrdersQueuedTapInterruptionsAndModifierReleases` and
+  `testRefreshRequiresQueuedReleaseToIdentifyTheTrigger` cover which
+  release can settle a take during refresh.
+  `testRefreshFinishesStopTailWithoutCancellingOrRestartingIt` checks that
+  a pending stop completes once.
 - `testDelayedCompanionReleaseKeepsOriginalReleaseWindow`,
   `testQueuedCompanionReleasesDoNotRestoreTimerRevokedExemptions`,
   `testBareTapReleasedBeforeStartupWaitsWithoutStartingCapture`,

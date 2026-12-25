@@ -932,6 +932,31 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
         }
     }
 
+    func testRefreshFinishesStopTailWithoutCancellingOrRestartingIt() {
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(handsFree: .control, pushToTalk: .control)
+        var events: [String] = []
+        let coordinator = makeCoordinator(
+            settingsViewModel: makeViewModel(),
+            onStopDictation: { events.append("stop") },
+            recordingMode: { events.contains("stop") ? nil : .holdToTalk },
+            onHotkeyConflict: { _, _ in })
+        let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+        owner.onStopPending = { events.append("pending") }
+        owner.onStopPendingCancelled = { events.append("cancelled") }
+        startProvisionalTake(on: owner, flags: .maskControl)
+        XCTAssertEqual(owner.holdWindowElapsedForTesting(), [])
+        owner.processForTesting(type: .flagsChanged, keyCode: 59, flags: [], timestampMs: 1_500)
+        XCTAssertEqual(events, ["pending"])
+        coordinator.stopAll()
+        coordinator.setupDictationHotkeys(plan: plan) { manager in
+            manager.onStopPending = { events.append("pending") }
+            manager.setPhysicalFlagsProviderForTesting { [] }
+            return true
+        }
+        coordinator.stopAll()
+        XCTAssertEqual(events, ["pending", "stop"])
+    }
+
     func testRefreshUsesFirstQueuedModifierReleaseAfterTimerPromotion() {
         let plan = AppHotkeyCoordinator.dictationHotkeyPlan(handsFree: .control, pushToTalk: .control)
         for (duration, modified) in [(UInt64(399), true), (400, true), (399, false), (400, false)] {

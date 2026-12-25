@@ -221,8 +221,10 @@ holds the opposite side. If the tap reports an interruption, a held snapshot
 cannot rule out a release and re-press during the gap. A shared shortcut
 with pre-held modifiers therefore needs a fresh press if it was still
 unconfirmed. Discard provisional audio silently. When listeners change,
-resolve the first modifier release already queued by the old tap before
-transferring a hold. Otherwise, transfer a confirmed hold's exemptions
+finish an already pending stop immediately. For an ongoing hold, use the
+first queued release of the configured trigger and respect any earlier
+monitoring gap. A different key cannot supply the release timestamp.
+Otherwise, transfer a confirmed hold's exemptions
 to its matching owner and recheck them against the current keyboard state.
 If the owner cannot install, end the hold before displaying the alert.
 

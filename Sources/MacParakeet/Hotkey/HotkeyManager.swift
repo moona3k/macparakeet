@@ -514,12 +514,9 @@ public final class HotkeyManager {
     }
 
     private func modifierEventIdentifiesTrigger(flags: CGEventFlags, changedKeyCode: UInt16?) -> Bool {
-        if let keyCode = trigger.modifierKeyCode {
-            if let changedKeyCode { return changedKeyCode == keyCode }
-            return ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: keyCode)
-        }
-        guard let changedKeyCode else { return true }
-        return HotkeyTrigger.modifierName(forKeyCode: changedKeyCode) == trigger.modifierName
+        if let changedKeyCode { return trigger.matchesModifierKeyCode(changedKeyCode) }
+        guard let keyCode = trigger.modifierKeyCode else { return true }
+        return ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: keyCode)
     }
 
     private func releasedCompanion(_ code: UInt16, in flags: CGEventFlags) -> Bool {
@@ -638,12 +635,20 @@ public final class HotkeyManager {
     }
 
     /// Enqueue on the real relay without yielding main to its delivery block.
-    func queueModifierChangeForTesting(flags: CGEventFlags, code: UInt16, timestampMs: UInt64) {
+    private func enqueueForTesting(_ event: HotkeyTapEvent) {
         let relay = tapRelay ?? HotkeyTapRelay(manager: self, generation: tapGeneration, trigger: trigger)
         tapRelay = relay
+        relay.forward(event)
+    }
+
+    func queueTapInterruptionForTesting() {
+        enqueueForTesting(.tapReenabled)
+    }
+
+    func queueModifierChangeForTesting(flags: CGEventFlags, code: UInt16, timestampMs: UInt64) {
         let event = KeyEventSnapshot(
             type: .flagsChanged, keyCode: Int64(code), flags: flags, timestamp: timestampMs * 1_000_000)
-        relay.forward(.key(event))
+        enqueueForTesting(.key(event))
     }
 
     /// Runs one physical event through the same path as a live tap, callbacks
@@ -1047,9 +1052,19 @@ public final class HotkeyManager {
         backgroundTap?.stop()
         backgroundTap = nil
         defer { stop() }
+        if let stopTailTimer {
+            // Complete the already requested stop without signalling a cancelled tail.
+            stopTailTimer.cancel()
+            self.stopTailTimer = nil
+            return .stop
+        }
         guard ownsHeldTake else { return .resume(nil) }
-        if let release = tapRelay?.firstPendingReleaseMs {
-            let outputs = releaseModifier(timestampMs: release)
+        if let release = tapRelay?.firstPendingRelease {
+            // Only a gap before this release invalidates the provisional take.
+            if hasProvisionalHoldRequiringContinuity, release.interruptions != processedInterruptions {
+                return .discard
+            }
+            let outputs = releaseModifier(timestampMs: release.timestampMs)
             return outputs.contains(.stopRecording) ? .stop : .discard
         }
         if hasProvisionalHoldRequiringContinuity { return .discard }
@@ -1783,6 +1798,13 @@ struct KeyEventSnapshot: Sendable {
     }
 }
 
+private extension HotkeyTrigger {
+    func matchesModifierKeyCode(_ code: UInt16) -> Bool {
+        if let modifierKeyCode { return code == modifierKeyCode }
+        return Self.modifierName(forKeyCode: code) == modifierName
+    }
+}
+
 fileprivate enum HotkeyTapEvent: Sendable {
     case key(KeyEventSnapshot)
     case tapReenabled
@@ -1793,13 +1815,19 @@ fileprivate enum HotkeyTapEvent: Sendable {
 private final class HotkeyTapRelay: @unchecked Sendable {
     private let generation: UInt64
     private let trigger: HotkeyTrigger
-    // Only keep release timestamps until main receives the matching event.
-    // The tap thread must never wait for main to process a gesture.
-    private let releaseLock = NSLock()
-    private var pendingReleases: [UInt64] = []
-    var firstPendingReleaseMs: UInt64? { releaseLock.withLock { pendingReleases.first } }
+    struct PendingRelease {
+        let timestampMs: UInt64
+        let interruptions: UInt64
+    }
 
-    /// Tap thread only.
+    // Only retain releases until main receives the matching event.
+    private let releaseLock = NSLock()
+    private var pendingReleases: [PendingRelease] = []
+    var firstPendingRelease: PendingRelease? { releaseLock.withLock { pendingReleases.first } }
+
+    /// Tap thread only. Stamp each release with the number of earlier gaps
+    /// so teardown can compare it with the interruptions processed on main.
+    private var forwardedInterruptions: UInt64 = 0
     private var filter: HotkeyTapFilter
     /// Read on the main thread only.
     private weak var manager: HotkeyManager?
@@ -1831,15 +1859,19 @@ private final class HotkeyTapRelay: @unchecked Sendable {
     }
 
     func forward(_ tapEvent: HotkeyTapEvent) {
+        if case .tapReenabled = tapEvent { forwardedInterruptions &+= 1 }
         let release: Bool
         if case .key(let event) = tapEvent, event.type == .flagsChanged,
             trigger.kind == .modifier, trigger != .fn,
+            let code = UInt16(exactly: event.keyCode), trigger.matchesModifierKeyCode(code),
             let mask = ModifierKeyMatcher.mask(for: trigger.modifierName),
             !ModifierKeyMatcher.tracksModifierPress(
                 flags: event.flags, mask: mask, keyCode: trigger.modifierKeyCode,
-                changedKeyCode: UInt16(truncatingIfNeeded: event.keyCode), previouslyPressed: true)
+                changedKeyCode: code, previouslyPressed: true)
         {
-            releaseLock.withLock { pendingReleases.append(event.timestamp / 1_000_000) }
+            let pending = PendingRelease(
+                timestampMs: event.timestamp / 1_000_000, interruptions: forwardedInterruptions)
+            releaseLock.withLock { pendingReleases.append(pending) }
             release = true
         } else {
             release = false

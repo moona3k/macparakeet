@@ -2960,6 +2960,43 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
+    func testRefreshOrdersQueuedTapInterruptionsAndModifierReleases() {
+        for gapFirst in [true, false] {
+            let manager = makeManager(trigger: .control)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+            _ = manager.modifierFlagsChangedOutputsForTesting(
+                flags: [.maskControl, .maskShift], timestampMs: 1_000, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            manager.syncRecordingMode(.holdToTalk)
+            XCTAssertTrue(manager.hasProvisionalHoldRequiringContinuity)
+            if gapFirst { manager.queueTapInterruptionForTesting() }
+            manager.queueModifierChangeForTesting(flags: .maskShift, code: 59, timestampMs: 1_400)
+            if !gapFirst { manager.queueTapInterruptionForTesting() }
+            switch (gapFirst, manager.stopForRefresh()) {
+            case (true, .discard), (false, .stop): break
+            default: XCTFail("Unexpected refresh decision for gapFirst=\(gapFirst)")
+            }
+        }
+    }
+
+    func testRefreshRequiresQueuedReleaseToIdentifyTheTrigger() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        for (trigger, code) in [(HotkeyTrigger.control, UInt16(56)), (left, 62)] {
+            let manager = makeManager(trigger: trigger)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+            _ = manager.modifierFlagsChangedOutputsForTesting(
+                flags: [control, .maskShift], timestampMs: 1_000, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            // The snapshot shows Control up, but only the other key's time is known.
+            manager.queueModifierChangeForTesting(flags: [], code: code, timestampMs: 1_450)
+            guard case .discard = manager.stopForRefresh() else {
+                XCTFail("An unrelated event must not qualify a provisional hold")
+                continue
+            }
+        }
+    }
+
     func testHoldDeadlineWaitsForOwnerReleaseWhileOppositePeerIsDown() {
         let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
         let right = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 62)
