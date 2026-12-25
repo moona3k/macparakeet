@@ -221,11 +221,13 @@ holds the opposite side. If the tap reports an interruption, a held snapshot
 cannot rule out a release and re-press during the gap. A shared shortcut
 with pre-held modifiers therefore needs a fresh press if it was still
 unconfirmed. Discard provisional audio silently. When listeners change,
-finish an already pending stop immediately. For an ongoing hold, use the
-first queued release of the configured trigger and respect any earlier
-monitoring gap. A different key cannot supply the release timestamp.
-Otherwise, transfer a confirmed hold's exemptions
-to its matching owner and recheck them against the current keyboard state.
+finish an already pending stop immediately. For a held single modifier,
+process queued input in order through the first interruption that ends
+the take or the first release of the configured trigger. A different key
+cannot supply the release timestamp. For a valid queued release, the
+replacement owner starts the normal audio tail. For an ongoing confirmed
+hold, transfer its exemptions to the matching owner and recheck them
+against the current keyboard state.
 If the owner cannot install, end the hold before displaying the alert.
 
 See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)

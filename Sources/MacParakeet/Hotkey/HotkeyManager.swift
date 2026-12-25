@@ -279,35 +279,22 @@ public final class HotkeyManager {
     // MARK: - Modifier Trigger Path (existing behavior)
 
     private func handleModifierEvent(_ event: KeyEventSnapshot) {
-        let type = event.type
-        let timestampMs = UInt64(event.timestamp / 1_000_000)
+        handleOutputs(modifierEventOutputs(event))
+        if event.type == .flagsChanged { previousModifierFlags = event.flags }
+    }
 
-        if type == .flagsChanged {
-            let flags = event.flags
-            let changedKeyCode = UInt16(event.keyCode)
-            handleOutputs(
-                modifierFlagsChangedOutputs(
-                    flags: flags,
-                    timestampMs: timestampMs,
-                    changedKeyCode: changedKeyCode
-                )
-            )
-            previousModifierFlags = flags
-        } else if type == .keyDown {
-            handleOutputs(
-                modifierKeyDownOutputs(
-                    keyCode: event.keyCode,
-                    flags: event.flags,
-                    timestampMs: timestampMs
-                )
-            )
-        } else if type == .keyUp {
-            handleOutputs(
-                modifierKeyUpOutputs(
-                    keyCode: event.keyCode,
-                    timestampMs: timestampMs
-                )
-            )
+    private func modifierEventOutputs(_ event: KeyEventSnapshot) -> [HotkeyGestureController.Output] {
+        let timestampMs = UInt64(event.timestamp / 1_000_000)
+        switch event.type {
+        case .flagsChanged:
+            return modifierFlagsChangedOutputs(
+                flags: event.flags, timestampMs: timestampMs, changedKeyCode: UInt16(event.keyCode))
+        case .keyDown:
+            return modifierKeyDownOutputs(keyCode: event.keyCode, flags: event.flags, timestampMs: timestampMs)
+        case .keyUp:
+            return modifierKeyUpOutputs(keyCode: event.keyCode, timestampMs: timestampMs)
+        default:
+            return []
         }
     }
 
@@ -639,6 +626,12 @@ public final class HotkeyManager {
         let relay = tapRelay ?? HotkeyTapRelay(manager: self, generation: tapGeneration, trigger: trigger)
         tapRelay = relay
         relay.forward(event)
+    }
+
+    func queueKeyDownForTesting(code: UInt16, flags: CGEventFlags, timestampMs: UInt64) {
+        let event = KeyEventSnapshot(
+            type: .keyDown, keyCode: Int64(code), flags: flags, timestamp: timestampMs * 1_000_000)
+        enqueueForTesting(.key(event))
     }
 
     func queueTapInterruptionForTesting() {
@@ -1043,11 +1036,13 @@ public final class HotkeyManager {
     enum RefreshDecision {
         case resume(PreheldModifiers?)
         case discard
+        case cancel
         case stop
+        case finishPendingStop
     }
 
     func stopForRefresh() -> RefreshDecision {
-        // Stop waits for in-flight callbacks. Inspect their queued releases
+        // Stop waits for in-flight callbacks. Inspect their queued input
         // before stop() invalidates the relay and clears the gesture.
         backgroundTap?.stop()
         backgroundTap = nil
@@ -1056,19 +1051,47 @@ public final class HotkeyManager {
             // Complete the already requested stop without signalling a cancelled tail.
             stopTailTimer.cancel()
             self.stopTailTimer = nil
-            return .stop
+            return .finishPendingStop
         }
         guard ownsHeldTake else { return .resume(nil) }
-        if let release = tapRelay?.firstPendingRelease {
-            // Only a gap before this release invalidates the provisional take.
-            if hasProvisionalHoldRequiringContinuity, release.interruptions != processedInterruptions {
-                return .discard
+
+        // Run the same gesture decisions as live delivery, without dispatching
+        // callbacks to a retiring listener. Later input belongs to another press.
+        for pending in tapRelay?.pendingModifierEvents ?? [] {
+            switch pending {
+            case .tapReenabled:
+                if hasProvisionalHoldRequiringContinuity { return .discard }
+            case .key(let event):
+                guard let code = UInt16(exactly: event.keyCode) else { continue }
+                if event.type == .flagsChanged, let mask = targetMask,
+                    !trigger.matchesModifierKeyCode(code),
+                    !ModifierKeyMatcher.tracksModifierPress(
+                        flags: event.flags, mask: mask, keyCode: trigger.modifierKeyCode,
+                        changedKeyCode: code, previouslyPressed: true)
+                {
+                    // A different key's timestamp cannot qualify a missed release.
+                    if gestureController.hasPendingTriggerPress { return .discard }
+                    continue
+                }
+                let outputs = modifierEventOutputs(event)
+                if event.type == .flagsChanged { previousModifierFlags = event.flags }
+                for output in outputs {
+                    switch output {
+                    case .discardRecording: return .discard
+                    case .cancelRecording: return .cancel
+                    case .stopRecording: return .stop
+                    default: break
+                    }
+                }
             }
-            let outputs = releaseModifier(timestampMs: release.timestampMs)
-            return outputs.contains(.stopRecording) ? .stop : .discard
         }
         if hasProvisionalHoldRequiringContinuity { return .discard }
         return .resume(preheld.pressStartedMs == nil ? nil : preheld)
+    }
+
+    func finishQueuedHoldRelease() {
+        resetToIdle()
+        handleStopRecordingOutput(recordingModeBeforeOutputs: .holdToTalk)
     }
 
     func resumeConfirmedHold(with modifiers: PreheldModifiers) {
@@ -1815,19 +1838,14 @@ fileprivate enum HotkeyTapEvent: Sendable {
 private final class HotkeyTapRelay: @unchecked Sendable {
     private let generation: UInt64
     private let trigger: HotkeyTrigger
-    struct PendingRelease {
-        let timestampMs: UInt64
-        let interruptions: UInt64
-    }
 
-    // Only retain releases until main receives the matching event.
-    private let releaseLock = NSLock()
-    private var pendingReleases: [PendingRelease] = []
-    var firstPendingRelease: PendingRelease? { releaseLock.withLock { pendingReleases.first } }
+    // Single-modifier listeners need the undelivered prefix if main replaces
+    // the tap. Never hold this lock while running gesture or app callbacks.
+    private let pendingLock = NSLock()
+    private var pending: ArraySlice<HotkeyTapEvent> = []
+    var pendingModifierEvents: ArraySlice<HotkeyTapEvent> { pendingLock.withLock { pending } }
 
-    /// Tap thread only. Stamp each release with the number of earlier gaps
-    /// so teardown can compare it with the interruptions processed on main.
-    private var forwardedInterruptions: UInt64 = 0
+    /// Tap thread only.
     private var filter: HotkeyTapFilter
     /// Read on the main thread only.
     private weak var manager: HotkeyManager?
@@ -1859,26 +1877,16 @@ private final class HotkeyTapRelay: @unchecked Sendable {
     }
 
     func forward(_ tapEvent: HotkeyTapEvent) {
-        if case .tapReenabled = tapEvent { forwardedInterruptions &+= 1 }
-        let release: Bool
-        if case .key(let event) = tapEvent, event.type == .flagsChanged,
-            trigger.kind == .modifier, trigger != .fn,
-            let code = UInt16(exactly: event.keyCode), trigger.matchesModifierKeyCode(code),
-            let mask = ModifierKeyMatcher.mask(for: trigger.modifierName),
-            !ModifierKeyMatcher.tracksModifierPress(
-                flags: event.flags, mask: mask, keyCode: trigger.modifierKeyCode,
-                changedKeyCode: code, previouslyPressed: true)
-        {
-            let pending = PendingRelease(
-                timestampMs: event.timestamp / 1_000_000, interruptions: forwardedInterruptions)
-            releaseLock.withLock { pendingReleases.append(pending) }
-            release = true
-        } else {
-            release = false
-        }
+        let tracked = trigger.kind == .modifier && trigger != .fn
+        if tracked { pendingLock.withLock { pending.append(tapEvent) } }
         DispatchQueue.main.async { [self] in
-            if release { _ = releaseLock.withLock { pendingReleases.removeFirst() } }
             guard let manager, manager.isCurrentTap(generation) else { return }
+            if tracked {
+                pendingLock.withLock {
+                    pending.removeFirst()
+                    if pending.isEmpty { pending = [] }
+                }
+            }
             manager.process(tapEvent)
         }
     }

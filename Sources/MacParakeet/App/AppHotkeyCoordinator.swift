@@ -300,7 +300,6 @@ final class AppHotkeyCoordinator {
     }
 
     func setupDictationHotkeys() {
-        if !dictationHotkeyEntries.isEmpty { stopDictationHotkeys() }
         let plan = Self.dictationHotkeyPlan(
             handsFree: settingsViewModel.hotkeyTrigger,
             pushToTalk: settingsViewModel.pushToTalkHotkeyTrigger,
@@ -312,6 +311,7 @@ final class AppHotkeyCoordinator {
     }
 
     func setupDictationHotkeys(plan: DictationHotkeyPlan, installTap: (HotkeyManager) -> Bool) {
+        let queued = stopDictationHotkeys(replacing: true)
         var installationFailed = false
         let activeRecordingMode = dictationRecordingModeProvider()
         if activeRecordingMode == nil {
@@ -350,14 +350,22 @@ final class AppHotkeyCoordinator {
 
         // Recovery can synchronously stop a take or enter the Undo countdown.
         // Publish every listener first so that transition reaches all peers.
-        for manager in resuming {
-            guard dictationRecordingModeProvider() == activeRecordingMode else { break }
-            manager.reconcileKeyboardState()
-        }
-        if heldTakeLostItsOwner {
+        if case .cancel = queued {
+            activeDictationHotkey = nil
+            onCancelDictation()
+        } else if heldTakeLostItsOwner {
             activeDictationHotkey = nil
             resetDictationHotkeyGestures()
             onStopDictation()
+        } else {
+            for manager in resuming {
+                guard dictationRecordingModeProvider() == activeRecordingMode else { break }
+                if case .stop = queued {
+                    manager.finishQueuedHoldRelease()
+                    break
+                }
+                manager.reconcileKeyboardState()
+            }
         }
         // Both callbacks can present modal alerts. Resolve the take first.
         if installationFailed { onHotkeyUnavailable() }
@@ -366,7 +374,9 @@ final class AppHotkeyCoordinator {
         }
     }
 
-    private func stopDictationHotkeys() {
+    @discardableResult
+    private func stopDictationHotkeys(replacing: Bool = false) -> HotkeyManager.RefreshDecision? {
+        guard !dictationHotkeyEntries.isEmpty else { return nil }
         var decision: HotkeyManager.RefreshDecision?
         for entry in dictationHotkeyEntries {
             if entry.spec.trigger == activeDictationHotkey?.trigger
@@ -383,7 +393,14 @@ final class AppHotkeyCoordinator {
         case .discard:
             activeDictationHotkey = nil
             onDiscardRecording(false)
-        case .stop:
+        case .cancel:
+            if replacing { return decision }
+            activeDictationHotkey = nil
+            onCancelDictation()
+        case .stop where replacing:
+            // Let the new owner start its normal tail once it is installed.
+            return decision
+        case .stop, .finishPendingStop:
             activeDictationHotkey = nil
             onStopDictation()
         case .resume(let modifiers):
@@ -391,6 +408,7 @@ final class AppHotkeyCoordinator {
         case nil:
             break
         }
+        return nil
     }
 
     /// Every accepted shortcut in `plan` other than `spec` is a peer: its input
@@ -687,7 +705,7 @@ final class AppHotkeyCoordinator {
         // While a recorder is active, the SettingsViewModel observer can race
         // us — skip and rely on `resume()` to rebuild from current settings.
         guard suspendCount == 0 else { return }
-        stopAll()
+        stopAuxiliaryHotkeys()
         setupAllHotkeys()
     }
 
@@ -758,6 +776,10 @@ final class AppHotkeyCoordinator {
 
     func stopAll() {
         stopDictationHotkeys()
+        stopAuxiliaryHotkeys()
+    }
+
+    private func stopAuxiliaryHotkeys() {
         meetingHotkeyManager?.stop()
         fileTranscriptionHotkeyManager?.stop()
         youtubeTranscriptionHotkeyManager?.stop()

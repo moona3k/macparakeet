@@ -166,11 +166,16 @@ and that one shortcut's use never silently ends another's take.
 - When replacing or suspending listeners, finish a pending push-to-talk
   stop immediately. Do not report the stop as cancelled or start another
   audio tail.
-- Otherwise, stop the tap and use the first queued release that identifies
-  the trigger, including its side when configured. Another key's timestamp
-  cannot establish the hold duration. If a monitoring gap precedes the
-  release, discard a provisional hold that requires continuous monitoring.
-  A later gap does not invalidate an earlier release.
+- For a held Control, Option, Shift or Command shortcut, process undelivered
+  input from the retiring tap in order. Apply the same typing, extra modifier
+  and peer rules as during live input. Stop at the first interruption that
+  ends the take or the first release of the configured trigger, including
+  its side when configured. Another key's timestamp cannot establish the
+  hold duration. A monitoring gap invalidates a provisional hold that needs
+  continuous monitoring. A later gap cannot invalidate an earlier release.
+- When a qualifying release is still queued and the owner is replaced,
+  the replacement starts the normal push-to-talk audio tail once. If no
+  owner replaces it, finish the valid take immediately.
 - The release timestamp still determines the duration if the timer saw a
   later press. A short press on a shared binding discards audio without
   arming a double tap on the replacement listener. Without a matching
@@ -323,11 +328,13 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   deadline. `testModifiedHoldDeadlineCannotBeatAQueuedTapInterruption` and
   `testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline` exercise
   callback ordering. `BackgroundEventTapTests` verifies interruption counting.
-- `testRefreshOrdersQueuedTapInterruptionsAndModifierReleases` and
+- `testRefreshOrdersQueuedTapInterruptionsAndModifierReleases`,
+  `testRefreshProcessesQueuedInputOnlyUntilTheOwnerRelease` and
   `testRefreshRequiresQueuedReleaseToIdentifyTheTrigger` cover which
   release can settle a take during refresh.
-  `testRefreshFinishesStopTailWithoutCancellingOrRestartingIt` checks that
-  a pending stop completes once.
+  `testReplacementStartsOneStopTailForQueuedRelease` and
+  `testRefreshFinishesStopTailWithoutCancellingOrRestartingIt` distinguish
+  a queued release from a stop that is already pending.
 - `testDelayedCompanionReleaseKeepsOriginalReleaseWindow`,
   `testQueuedCompanionReleasesDoNotRestoreTimerRevokedExemptions`,
   `testBareTapReleasedBeforeStartupWaitsWithoutStartingCapture`,

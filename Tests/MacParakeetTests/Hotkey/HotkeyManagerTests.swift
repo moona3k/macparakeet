@@ -2960,6 +2960,31 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
+    func testRefreshProcessesQueuedInputOnlyUntilTheOwnerRelease() {
+        enum Input { case typing, modifier, peer, afterRelease }
+        for input in [Input.typing, .modifier, .peer, .afterRelease] {
+            let peer = HotkeyTrigger(kind: .keyCode, modifierName: nil, keyCode: 15)
+            let manager = HotkeyManager(trigger: .control, peerTriggers: [peer])
+            let held: CGEventFlags = [.maskControl, .maskShift]
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: held, timestampMs: 1_000, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            switch input {
+            case .typing: manager.queueKeyDownForTesting(code: 0, flags: held, timestampMs: 1_250)
+            case .modifier:
+                manager.queueModifierChangeForTesting(flags: [held, .maskCommand], code: 55, timestampMs: 1_250)
+            case .peer: manager.queueKeyDownForTesting(code: 15, flags: held, timestampMs: 1_250)
+            case .afterRelease: break
+            }
+            manager.queueModifierChangeForTesting(flags: .maskShift, code: 59, timestampMs: 1_450)
+            manager.queueKeyDownForTesting(code: 0, flags: .maskShift, timestampMs: 1_460)
+            switch (input, manager.stopForRefresh()) {
+            case (.typing, .discard), (.modifier, .discard), (.peer, .stop), (.afterRelease, .stop): break
+            default: XCTFail("Unexpected result for \(input)")
+            }
+        }
+    }
+
     func testRefreshOrdersQueuedTapInterruptionsAndModifierReleases() {
         for gapFirst in [true, false] {
             let manager = makeManager(trigger: .control)
