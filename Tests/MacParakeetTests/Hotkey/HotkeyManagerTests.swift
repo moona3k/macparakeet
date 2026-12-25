@@ -2641,6 +2641,9 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
         manager.syncRecordingMode(.holdToTalk)
         XCTAssertEqual(change(.maskControl, 56, 1_250), [])
+        XCTAssertEqual(
+            manager.recoverFromDisabledTapForTesting(flags: .maskControl, timestampMs: 1_275),
+            [.scheduleHoldWindow(milliseconds: 225)])
         let up = change([], 59, 1_300)
         XCTAssertTrue(up.contains(.discardRecording(showReadyPill: false)))
         XCTAssertFalse(up.contains(.showReadyForSecondTap))
@@ -2675,6 +2678,56 @@ final class HotkeyManagerTests: XCTestCase {
         let second = manager.modifierFlagsChangedOutputsForTesting(
             flags: [both, .maskShift], timestampMs: 1_600, changedKeyCode: 62)
         XCTAssertTrue(second.contains(.cancelRecording))
+    }
+
+    func testModifiedHoldRecoveryKeepsOriginalDeadline() {
+        let flags: CGEventFlags = [.maskControl, .maskShift]
+        for recoveryMs: UInt64 in [1_250, 1_500] {
+            let manager = makeManager(trigger: .control)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: 1_100, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            manager.syncRecordingMode(.holdToTalk)
+            let recovery = manager.recoverFromDisabledTapForTesting(flags: flags, timestampMs: recoveryMs)
+            if recoveryMs < 1_500 {
+                XCTAssertEqual(recovery, [.scheduleHoldWindow(milliseconds: 250)])
+                XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+            } else {
+                XCTAssertEqual(recovery, [])
+            }
+            let typing = manager.modifierKeyDownOutputsForTesting(keyCode: 8, timestampMs: 1_800)
+            XCTAssertTrue(typing.contains(.cancelRecording))
+            XCTAssertFalse(typing.contains(.discardRecording(showReadyPill: false)))
+        }
+    }
+
+    func testModifiedHoldRecoveryDetectsSecondControlEvenIfReleasedFirst() {
+        let manager = makeManager(trigger: .control)
+        let left = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        let both = left.union(CGEventFlags(rawValue: UInt64(NX_DEVICERCTLKEYMASK)))
+        func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+            manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+        }
+        _ = change(.maskShift, 56, 1_000)
+        _ = change([left, .maskShift], 59, 1_100)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        manager.syncRecordingMode(.holdToTalk)
+        XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+        XCTAssertEqual(manager.recoverFromDisabledTapForTesting(flags: [both, .maskShift], timestampMs: 1_600), [])
+        XCTAssertEqual(change([left, .maskShift], 62, 1_700), [])
+        XCTAssertTrue(change(.maskShift, 59, 1_800).contains(.cancelRecording))
+    }
+
+    func testRecoveryIgnoresStaleSideBitAfterControlRelease() {
+        let leftControl = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let manager = makeManager(trigger: leftControl)
+        let staleSide = CGEventFlags(rawValue: UInt64(NX_DEVICELCTLKEYMASK))
+        _ = manager.modifierFlagsChangedOutputsForTesting(
+            flags: [staleSide, .maskControl], timestampMs: 1_000, changedKeyCode: 59)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+        let recovery = manager.recoverFromDisabledTapForTesting(flags: staleSide, timestampMs: 1_600)
+        XCTAssertTrue(recovery.contains(.stopRecording))
     }
 
     func testPreheldLeftShiftAllowsOnlyConfiguredRightShiftPeerDuringTake() {

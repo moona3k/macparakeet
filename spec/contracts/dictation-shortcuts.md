@@ -89,12 +89,15 @@ and that one shortcut's use never silently ends another's take.
   ignored. Releasing other modifiers cannot re-arm a rejected press.
 - Push-to-talk also accepts a fresh trigger press if every other modifier
   (including Fn) has been down for at least 100 ms at that point. The age
-  comes from observed events and does not add a timer. The opposite side
-  of a side-specific trigger is still excluded. Passive Fn keeps its own rules.
+  comes from observed events and does not add a timer. A side-specific
+  trigger rejects the opposite side when the event identifies it. Generic
+  flags alone cannot show whether the opposite side was already held.
+  Passive Fn keeps its own rules.
 - These pre-held modifiers may stay down or be released. Pressing one again,
   adding a side or pressing another key interrupts the gesture unless the
   held-take peer rules below apply. Recovery preserves ongoing exemptions
-  without granting new ones to an active press.
+  without granting new ones to an active press. Recovery keeps the original
+  hold deadline, even when provisional capture has already started.
 - A modified press never completes or arms a double tap and cannot start
   or stop hands-free recording. For a shared binding, releasing before
   the hold threshold discards any provisional take silently. Single-tap,
@@ -217,10 +220,20 @@ flags, so another shortcut's keys reach the manager that owns a held take.
 
 ## Tests that enforce this
 
-Focused suites: `AppHotkeyCoordinatorTests`, `HotkeyPeerInputPolicyTests`,
+Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
+`AppHotkeyCoordinatorTests`, `HotkeyPeerInputPolicyTests`,
 `HotkeyGestureControllerTests`, `HotkeyConflictPolicyTests`,
 `SettingsViewModelTests`, `OnboardingShortcutEditorTests`,
 `TransformsCommandTests`.
+
+- `HotkeyManagerTests` covers the pre-held exception in
+  `testPreheldModifierAllowsPushToTalkOnlyAfter100msAndCanBeReleased`,
+  recovery in `testModifiedHoldRecoveryKeepsOriginalDeadline` and
+  `testModifiedHoldRecoveryDetectsSecondControlEvenIfReleasedFirst`, and
+  Hyper release in `testSideSpecificLeftControlNotStuckAfterHyperReleaseOnOtherKey`.
+- `GlobalShortcutManagerTests` covers immediate actions in
+  `testBareModifierIgnoresChordUntilReleasedAndAcceptsNextPress` and
+  `testStaleSideBitOnHyperReleaseDoesNotSwallowNextPress`.
 
 The coordinator tests deliver every physical event to all managers with combined
 flags, in both delivery orders, for each owner trigger kind, and assert no

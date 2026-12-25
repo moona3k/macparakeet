@@ -37,8 +37,10 @@ enum ModifierKeyMatcher {
         flags: CGEventFlags, mask: CGEventFlags, keyCode: UInt16?,
         changedKeyCode: UInt16?, previouslyPressed: Bool
     ) -> Bool {
-        guard let keyCode else { return flags.contains(mask) }
-        if flags.contains(mask), hasOtherModifiers(in: flags, excluding: mask),
+        // A remapper can leave stale device bits behind on release.
+        guard flags.contains(mask) else { return false }
+        guard let keyCode else { return true }
+        if hasOtherModifiers(in: flags, excluding: mask),
             !sideSpecificModifierSideIsPressed(flags: flags, keyCode: keyCode)
         {
             return true

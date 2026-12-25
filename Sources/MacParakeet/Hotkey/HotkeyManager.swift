@@ -1157,9 +1157,23 @@ public final class HotkeyManager {
                 triggerKeyPressed: triggerKeyPressed,
                 triggerPressed: triggerPressed
             )
-            guard !triggerPressed else { return [] }
+            if triggerPressed {
+                // Capture can start before a modified press qualifies as a hold.
+                // Keep its original deadline across repeated tap recoveries.
+                guard gestureMode == .doubleTapAndHold, gestureController.hasPendingTriggerPress,
+                    let start = preheld.pressStartedMs
+                else { return [] }
+                let elapsed = timestampMs >= start ? timestampMs - start : 0
+                let outputs: [HotkeyGestureController.Output] =
+                    elapsed >= UInt64(tapThresholdMs)
+                    ? gestureController.holdWindowElapsed()
+                    : [.scheduleHoldWindow(milliseconds: tapThresholdMs - Int(elapsed))]
+                handleOutputs(outputs)
+                return outputs
+            }
 
-            let outputs = trigger.kind == .modifier
+            let outputs =
+                trigger.kind == .modifier
                 ? releaseModifier(timestampMs: timestampMs)
                 : gestureController.triggerReleased(timestampMs: timestampMs)
             preheld.endPress()
@@ -1231,6 +1245,7 @@ public final class HotkeyManager {
         case .modifier:
             let currentFlags = flags ?? physicalFlagsProvider()
             if let targetKeyCode = trigger.modifierKeyCode {
+                guard let mask = targetMask, currentFlags.contains(mask) else { return false }
                 return ModifierKeyMatcher.sideSpecificModifierIsPressed(
                     flags: currentFlags,
                     keyCode: targetKeyCode
@@ -1261,13 +1276,13 @@ public final class HotkeyManager {
     ) {
         triggerKeyIsPressed = triggerKeyPressed
         chordKeyDownSettled = triggerKeyPressed
-        syncModifierPressedState(flags: flags)
+        let newSides = syncModifierPressedState(flags: flags)
         syncModifierChordPressedState(flags: flags)
 
         switch trigger.kind {
         case .modifier:
             targetModifierGestureIsActive = triggerPressed
-            if triggerPressed, recoveredTriggerIsContaminated(flags: flags) {
+            if triggerPressed, recoveredTriggerIsContaminated(flags: flags, newSides: newSides) {
                 bareTap = false
             }
             if !triggerPressed {
@@ -1293,7 +1308,7 @@ public final class HotkeyManager {
         }
     }
 
-    private func recoveredTriggerIsContaminated(flags: CGEventFlags? = nil) -> Bool {
+    private func recoveredTriggerIsContaminated(flags: CGEventFlags?, newSides: CGEventFlags = []) -> Bool {
         let currentFlags = flags ?? physicalFlagsProvider()
 
         switch trigger.kind {
@@ -1315,7 +1330,7 @@ public final class HotkeyManager {
                     keyCode: oppositeKeyCode
                 )
             }
-            return false
+            return preheld.pressStartedMs != nil && newSides.contains(mask)
         case .modifierChord:
             return !modifierChordIsExact(in: currentFlags)
         default:
@@ -1383,11 +1398,12 @@ public final class HotkeyManager {
         return CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode))
     }
 
-    private func syncModifierPressedState(flags: CGEventFlags? = nil) {
-        guard let mask = targetMask else { return }
+    @discardableResult
+    private func syncModifierPressedState(flags: CGEventFlags? = nil) -> CGEventFlags {
+        guard let mask = targetMask else { return [] }
 
         let currentFlags = flags ?? physicalFlagsProvider()
-        preheld.observe(
+        let newSides = preheld.observe(
             from: previousModifierFlags, to: currentFlags, changedKeyCode: nil,
             timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
         )
@@ -1401,6 +1417,7 @@ public final class HotkeyManager {
             targetModifierGestureIsActive = false
             bareTap = true
         }
+        return newSides
     }
 
     private func syncModifierChordPressedState(flags: CGEventFlags? = nil) {

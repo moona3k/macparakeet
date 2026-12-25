@@ -368,6 +368,19 @@ final class GlobalShortcutManagerTests: XCTestCase {
         }
     }
 
+    func testStaleSideBitOnHyperReleaseDoesNotSwallowNextPress() {
+        let leftControl = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let manager = GlobalShortcutManager(trigger: leftControl)
+        var count = 0
+        manager.onTrigger = { count += 1 }
+        let staleSide = CGEventFlags(rawValue: UInt64(NX_DEVICELCTLKEYMASK))
+        manager.modifierFlagsChangedForTesting(flags: CGEventFlags(rawValue: 0x1e012b), changedKeyCode: 55)
+        manager.modifierFlagsChangedForTesting(flags: staleSide, changedKeyCode: 55)
+        XCTAssertEqual(count, 0)
+        manager.modifierFlagsChangedForTesting(flags: [staleSide, .maskControl], changedKeyCode: 59)
+        XCTAssertEqual(count, 1)
+    }
+
     func testSideSpecificModifierDoesNotRetriggerWhenOppositeSideIsReleased() {
         let trigger = HotkeyTrigger(kind: .modifier, modifierName: "option", keyCode: nil, modifierKeyCode: 61)
         let manager = GlobalShortcutManager(trigger: trigger)

@@ -170,3 +170,22 @@ expire real held keys. Physical input and Jump Desktop acceptance remain
 separate from the measured runner boundary. See the
 [experiment](../../docs/research/2026-10-30-1286-quartz-state/README.md) and
 [shortcut contract](../contracts/dictation-shortcuts.md).
+
+## Amendment: Bare modifier shortcuts and pre-held modifiers (#1360)
+
+Remappers can send an entire chord such as Hyper in a single event and
+attribute its release to a different key. Bare Control, Option, Shift and
+Command shortcuts reject simultaneous modifiers and wait for release before
+accepting another press. Clearing the generic flag ends the press even if
+a device-side bit lingers.
+
+For push-to-talk, a fresh trigger press can inherit modifiers already held
+for at least 100 ms. This lets users dictate while holding another modifier
+and filters out closely spaced events from a single chord. The interval uses
+observed key-down times and adds no startup delay. A modified tap could be
+part of an ordinary keyboard shortcut, so it never arms a double tap or
+starts or stops hands-free recording. Immediate global actions also require
+an isolated press. Passive Fn keeps its existing admission rules.
+
+See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)
+for side detection, recovery and peer handling.
