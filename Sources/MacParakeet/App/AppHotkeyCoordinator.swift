@@ -26,7 +26,10 @@ final class AppHotkeyCoordinator {
 
     private var dictationHotkeyEntries: [(spec: DictationHotkeyPlan.Spec, manager: HotkeyManager)] = []
     private weak var escapeHotkeyManager: HotkeyManager?
-    private var activeDictationHotkey: DictationHotkeyPlan.Spec?
+    private var activeDictationHotkey: DictationHotkeyPlan.Spec? {
+        didSet { suspendedModifiers = nil }
+    }
+    private var suspendedModifiers: PreheldModifiers?
     private var meetingHotkeyManager: GlobalShortcutManager?
     private var fileTranscriptionHotkeyManager: GlobalShortcutManager?
     private var youtubeTranscriptionHotkeyManager: GlobalShortcutManager?
@@ -304,87 +307,116 @@ final class AppHotkeyCoordinator {
             alternateHandsFree: settingsViewModel.alternateHandsFreeHotkeyTrigger,
             alternatePushToTalk: settingsViewModel.alternatePushToTalkHotkeyTrigger
         )
-        if let conflict = plan.conflict {
-            onHotkeyConflict(conflict.trigger, conflict.conflicts)
-        }
+        setupDictationHotkeys(plan: plan) { $0.installEventTap() }
+    }
 
-        var activeRecordingMode = dictationRecordingModeProvider()
-        // A held take whose shortcut was rebound mid-take has no manager left
-        // to see its release. Finish it as that release would.
-        let heldTakeLostItsOwner = !Self.heldOwnerSurvivesRefresh(
-            activeDictationHotkey, activeMode: activeRecordingMode, in: plan)
-        if heldTakeLostItsOwner {
-            activeRecordingMode = nil
-        }
+    func setupDictationHotkeys(plan: DictationHotkeyPlan, installTap: (HotkeyManager) -> Bool) {
+        let queued = stopDictationHotkeys(replacing: true)
+        var installationFailed = false
+        let activeRecordingMode = dictationRecordingModeProvider()
         if activeRecordingMode == nil {
             activeDictationHotkey = nil
         }
+        var resuming: [HotkeyManager] = []
         let entries: [(spec: DictationHotkeyPlan.Spec, manager: HotkeyManager)] = plan.specs.compactMap { spec in
-            let resumeMode = Self.resumeMode(activeRecordingMode, for: spec.gestureMode)
+            guard !spec.trigger.isDisabled else { return nil }
             let shouldResume = Self.shouldResumeDictationHotkey(
-                spec,
-                activeMode: activeRecordingMode,
-                activeHotkey: activeDictationHotkey
-            )
-            guard
-                let manager = startDictationHotkey(
-                    spec: spec,
-                    in: plan,
-                    resumeMode: shouldResume ? resumeMode : nil,
-                    suppressUntilReset: activeRecordingMode != nil && !shouldResume
-                )
-            else { return nil }
-            return (spec: spec, manager: manager)
-        }
-        dictationHotkeyEntries = entries
-        configureEscapeHandling(
-            entries.map(\.manager),
-            preferred: entries.first {
-                Self.shouldResumeDictationHotkey(
-                    $0.spec, activeMode: activeRecordingMode, activeHotkey: activeDictationHotkey)
-            }?.manager)
-        onDictationHotkeyManagersChanged(entries.map { $0.manager })
-        if heldTakeLostItsOwner {
-            onStopDictation()
-        }
-    }
-
-    private func stopDictationHotkeys() {
-        dictationHotkeyEntries.forEach { $0.manager.stop() }
-        dictationHotkeyEntries = []
-        onDictationHotkeyManagersChanged([])
-    }
-
-    private func startDictationHotkey(
-        spec: DictationHotkeyPlan.Spec,
-        in plan: DictationHotkeyPlan,
-        resumeMode: FnKeyStateMachine.RecordingMode? = nil,
-        suppressUntilReset: Bool = false
-    ) -> HotkeyManager? {
-        guard !spec.trigger.isDisabled else { return nil }
-
-        let manager = makeDictationHotkeyManager(spec: spec, in: plan)
-        if let resumeMode {
-            manager.resumeRecording(mode: resumeMode)
-        }
-
-        if manager.start() {
-            if suppressUntilReset {
-                manager.suppressUntilReset()
+                spec, activeMode: activeRecordingMode, activeHotkey: activeDictationHotkey)
+            let manager = makeDictationHotkeyManager(
+                spec: spec, in: plan, resumeMode: shouldResume ? activeRecordingMode : nil)
+            guard installTap(manager) else {
+                installationFailed = true
+                return nil
+            }
+            if shouldResume {
+                resuming.append(manager)
+            } else {
+                manager.reconcileKeyboardState()
+                if activeRecordingMode != nil { manager.suppressUntilReset() }
             }
             onAnyHotkeyEnabled()
-            return manager
-        } else {
-            onHotkeyUnavailable()
-            return nil
+            return (spec: spec, manager: manager)
         }
+        // A rebind and an installation failure both leave a held take
+        // without a listener to handle its release.
+        let installed = DictationHotkeyPlan(specs: entries.map(\.spec), conflict: plan.conflict)
+        let heldTakeLostItsOwner = !Self.heldOwnerSurvivesRefresh(
+            activeDictationHotkey, activeMode: activeRecordingMode, in: installed)
+        suspendedModifiers = nil
+        dictationHotkeyEntries = entries
+        let managers = entries.map(\.manager)
+        configureEscapeHandling(managers, preferred: resuming.first)
+        onDictationHotkeyManagersChanged(managers)
+
+        // Recovery can synchronously stop a take or enter the Undo countdown.
+        // Publish every listener first so that transition reaches all peers.
+        if case .cancel = queued {
+            activeDictationHotkey = nil
+            onCancelDictation()
+        } else if heldTakeLostItsOwner {
+            activeDictationHotkey = nil
+            resetDictationHotkeyGestures()
+            onStopDictation()
+        } else {
+            for manager in resuming {
+                guard dictationRecordingModeProvider() == activeRecordingMode else { break }
+                if case .stop = queued {
+                    manager.finishQueuedHoldRelease()
+                    break
+                }
+                manager.reconcileKeyboardState()
+            }
+        }
+        // Both callbacks can present modal alerts. Resolve the take first.
+        if installationFailed { onHotkeyUnavailable() }
+        if let conflict = plan.conflict {
+            onHotkeyConflict(conflict.trigger, conflict.conflicts)
+        }
+    }
+
+    @discardableResult
+    private func stopDictationHotkeys(replacing: Bool = false) -> HotkeyManager.RefreshDecision? {
+        guard !dictationHotkeyEntries.isEmpty else { return nil }
+        var decision: HotkeyManager.RefreshDecision?
+        for entry in dictationHotkeyEntries {
+            if entry.spec.trigger == activeDictationHotkey?.trigger
+                || entry.manager.hasProvisionalHoldRequiringContinuity
+            {
+                decision = entry.manager.stopForRefresh()
+            } else {
+                entry.manager.stop()
+            }
+        }
+        dictationHotkeyEntries = []
+        onDictationHotkeyManagersChanged([])
+        switch decision {
+        case .discard:
+            activeDictationHotkey = nil
+            onDiscardRecording(false)
+        case .cancel:
+            if replacing { return decision }
+            activeDictationHotkey = nil
+            onCancelDictation()
+        case .stop where replacing:
+            // Let the new owner start its normal tail once it is installed.
+            return decision
+        case .stop, .finishPendingStop:
+            activeDictationHotkey = nil
+            onStopDictation()
+        case .resume(let modifiers):
+            suspendedModifiers = modifiers
+        case nil:
+            break
+        }
+        return nil
     }
 
     /// Every accepted shortcut in `plan` other than `spec` is a peer: its input
     /// must not interrupt a take that `spec` holds.
     func makeDictationHotkeyManager(
         spec: DictationHotkeyPlan.Spec,
-        in plan: DictationHotkeyPlan
+        in plan: DictationHotkeyPlan,
+        resumeMode: FnKeyStateMachine.RecordingMode? = nil
     ) -> HotkeyManager {
         let manager = HotkeyManager(
             trigger: spec.trigger,
@@ -429,6 +461,16 @@ final class AppHotkeyCoordinator {
         }
         manager.shouldCancelOnEscape = {
             UserDefaultsAppRuntimePreferences.escapeCancelsDictation()
+        }
+        // Restore only the confirmed owner's original exemptions before
+        // reconciling the replacement listener with the keyboard.
+        if resumeMode == .holdToTalk, let suspendedModifiers, let owner = activeDictationHotkey,
+            Self.shouldResumeDictationHotkey(spec, activeMode: resumeMode, activeHotkey: owner)
+        {
+            manager.resumeConfirmedHold(with: suspendedModifiers)
+            self.suspendedModifiers = nil
+        } else if let resumeMode {
+            manager.resumeRecording(mode: resumeMode)
         }
         return manager
     }
@@ -663,7 +705,7 @@ final class AppHotkeyCoordinator {
         // While a recorder is active, the SettingsViewModel observer can race
         // us — skip and rely on `resume()` to rebuild from current settings.
         guard suspendCount == 0 else { return }
-        stopAll()
+        stopAuxiliaryHotkeys()
         setupAllHotkeys()
     }
 
@@ -734,6 +776,10 @@ final class AppHotkeyCoordinator {
 
     func stopAll() {
         stopDictationHotkeys()
+        stopAuxiliaryHotkeys()
+    }
+
+    private func stopAuxiliaryHotkeys() {
         meetingHotkeyManager?.stop()
         fileTranscriptionHotkeyManager?.stop()
         youtubeTranscriptionHotkeyManager?.stop()

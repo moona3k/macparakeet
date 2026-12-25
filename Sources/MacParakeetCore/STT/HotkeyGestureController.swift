@@ -114,11 +114,18 @@ public final class HotkeyGestureController {
         return results
     }
 
+    public func modifierReleased(timestampMs: UInt64, modifiedSince: UInt64?) -> [Output] {
+        guard mode == .doubleTapAndHold else { return triggerReleased(timestampMs: timestampMs) }
+        guard !suppressedUntilReset else { return [] }
+        let action = stateMachine.sharedModifierUp(timestampMs: timestampMs, modifiedSince: modifiedSince)
+        return releaseOutputs(for: action)
+    }
+
     public func triggerReleased(timestampMs: UInt64) -> [Output] {
         guard !suppressedUntilReset else { return [] }
 
-        var results: [Output] = [.cancelStartupDebounce, .cancelHoldWindow]
         if mode == .holdOnly {
+            var results: [Output] = [.cancelStartupDebounce, .cancelHoldWindow]
             switch holdOnlyState {
             case .pressed:
                 holdOnlyState = .idle
@@ -137,7 +144,11 @@ public final class HotkeyGestureController {
             return []
         }
 
-        let action = stateMachine.fnUp(timestampMs: timestampMs)
+        return releaseOutputs(for: stateMachine.fnUp(timestampMs: timestampMs))
+    }
+
+    private func releaseOutputs(for action: FnKeyStateMachine.Action) -> [Output] {
+        var results: [Output] = [.cancelStartupDebounce, .cancelHoldWindow]
         results.append(contentsOf: outputs(for: action))
         if action == .none, stateMachine.state == .waitingForSecondTap {
             results.append(.showReadyForSecondTap)

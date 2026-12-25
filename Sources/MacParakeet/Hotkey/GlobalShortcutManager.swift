@@ -109,51 +109,25 @@ public final class GlobalShortcutManager {
     }
 
     private func handleModifierFlagsChanged(flags: CGEventFlags, changedKeyCode: UInt16? = nil) {
-        if let targetKeyCode = trigger.modifierKeyCode {
-            handleSideSpecificModifierFlagsChanged(
-                flags: flags,
-                targetKeyCode: targetKeyCode,
-                changedKeyCode: changedKeyCode
+        guard let mask = ModifierKeyMatcher.mask(for: trigger.modifierName) else { return }
+        let wasPressed = targetModifierWasPressed
+        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
+            flags: flags, mask: mask, keyCode: trigger.modifierKeyCode,
+            changedKeyCode: changedKeyCode, previouslyPressed: wasPressed
+        )
+
+        // Record even a rejected press so releasing its companions cannot fire the shortcut.
+        guard targetModifierWasPressed, !wasPressed,
+            !ModifierKeyMatcher.hasOtherModifiers(in: flags, excluding: mask)
+        else { return }
+        if let keyCode = trigger.modifierKeyCode,
+            ModifierKeyMatcher.oppositeSideModifierIsPressed(
+                flags: flags, keyCode: keyCode, changedKeyCode: changedKeyCode
             )
+        {
             return
         }
-
-        let isPressed = ModifierKeyMatcher.modifierIsPressed(trigger: trigger, flags: flags)
-        if isPressed != targetModifierWasPressed {
-            targetModifierWasPressed = isPressed
-            if isPressed {
-                onTrigger?()
-            }
-        }
-    }
-
-    private func handleSideSpecificModifierFlagsChanged(
-        flags: CGEventFlags,
-        targetKeyCode: UInt16,
-        changedKeyCode: UInt16?
-    ) {
-        let isPressed = ModifierKeyMatcher.sideSpecificModifierIsPressed(
-            flags: flags,
-            keyCode: targetKeyCode,
-            changedKeyCode: changedKeyCode,
-            previouslyPressed: targetModifierWasPressed
-        )
-        let oppositeIsPressed = ModifierKeyMatcher.oppositeSideModifierIsPressed(
-            flags: flags,
-            keyCode: targetKeyCode,
-            changedKeyCode: changedKeyCode
-        )
-
-        guard isPressed else {
-            targetModifierWasPressed = false
-            return
-        }
-
-        guard !targetModifierWasPressed else { return }
-        targetModifierWasPressed = true
-        if !oppositeIsPressed {
-            onTrigger?()
-        }
+        onTrigger?()
     }
 
     private func handleModifierChordEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -250,20 +224,16 @@ public final class GlobalShortcutManager {
     }
 
     private func syncModifierPressedState(flags: CGEventFlags? = nil) {
-        guard trigger.kind == .modifier else {
+        guard trigger.kind == .modifier, let mask = ModifierKeyMatcher.mask(for: trigger.modifierName) else {
             targetModifierWasPressed = false
             return
         }
 
         let currentFlags = flags ?? CGEventSource.flagsState(.combinedSessionState)
-        if let targetKeyCode = trigger.modifierKeyCode {
-            targetModifierWasPressed = ModifierKeyMatcher.sideSpecificModifierIsPressed(
-                flags: currentFlags,
-                keyCode: targetKeyCode
-            )
-        } else {
-            targetModifierWasPressed = ModifierKeyMatcher.modifierIsPressed(trigger: trigger, flags: currentFlags)
-        }
+        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
+            flags: currentFlags, mask: mask, keyCode: trigger.modifierKeyCode,
+            changedKeyCode: nil, previouslyPressed: false
+        )
     }
 
     private func syncModifierChordPressedState(flags: CGEventFlags? = nil) {

@@ -170,3 +170,70 @@ expire real held keys. Physical input and Jump Desktop acceptance remain
 separate from the measured runner boundary. See the
 [experiment](../../docs/research/2026-10-30-1286-quartz-state/README.md) and
 [shortcut contract](../contracts/dictation-shortcuts.md).
+
+## Amendment: Bare modifier shortcuts and pre-held modifiers (2026-12-25)
+
+Remappers can send an entire chord such as Hyper in a single event and
+attribute its release to a different key (#1360). Bare Control, Option, Shift and
+Command shortcuts reject simultaneous modifiers and wait for release before
+accepting another press. Clearing the generic flag ends the press even if
+a device-side bit lingers.
+
+For push-to-talk, a fresh trigger press can inherit modifiers already held
+for at least 100 ms. This lets users dictate while holding another modifier
+and filters out closely spaced events from a single chord. The interval uses
+observed key-down times and adds no startup delay. A modified tap could be
+part of an ordinary keyboard shortcut, so it never arms a double tap or
+starts or stops hands-free recording. Immediate global actions also require
+an isolated press. Passive Fn keeps its existing admission rules.
+
+If the event tap misses the release, a later snapshot cannot establish how
+long the trigger was held. Discard a provisional modified press in this case.
+A confirmed hold still respects interference seen in any recovery snapshot.
+Recovery interrupts pending or active holds as soon as it sees interference.
+Since timers can fire before recovery, they recheck the required modifier or
+full modifier-only chord before starting or confirming a hold. For a single
+side-specific trigger, a generic flag alone cannot establish that the configured
+side is down. When side bits are absent, check that key in the combined session.
+
+A clean recovery preserves the original deadline for an unmodified press.
+Before re-enabling a disabled tap, count the interruption. The timers for a
+modified shared press reject a disabled tap or an interruption that the main
+queue has yet to process. For a shared single modifier, a timer may see
+the trigger up before its release is delivered. Allow one 100 ms wait on
+a healthy tap. At startup a bare press can wait without opening the mic.
+At the hold deadline a provisional take can wait with or without pre-held
+modifiers. Delayed companion releases do not consume or extend this window.
+On timeout, forget the press and discard any provisional audio. Dedicated
+`holdOnly` shortcuts skip this wait.
+
+A timer can also see a second press before the first release arrives.
+Use the duration of the original press when its release is delivered,
+even after timer confirmation. Short modified presses discard silently.
+Short bare presses retain their double-tap behavior. A replacement listener
+uses the same side evidence as the timer to recognize an ongoing hold.
+If only the opposite side remains down for a peer, wait for the owner's
+release just as when the generic modifier flag clears. At the hold deadline,
+also wait when neither side bit is present and the session reports the
+configured key up. A shared modifier-only chord may wait for its first
+required release at that deadline if no unclaimed modifier is down.
+The full chord is still required to start capture.
+
+Process queued releases before sampling the keyboard. An observed companion
+release ends its exemption, even when only a timer saw it and a peer still
+holds the opposite side. If the tap reports an interruption, a held snapshot
+cannot rule out a release and re-press during the gap. A shared shortcut
+with pre-held modifiers therefore needs a fresh press if it was still
+unconfirmed. Discard provisional audio silently. When listeners change,
+finish an already pending stop immediately. For single modifiers and
+modifier-only chords, process queued input in order until the take ends.
+A different key cannot qualify a pending single-modifier hold. After timer
+confirmation, a remapped release still ends the original press and can
+reveal that it was short. For a valid queued release, the replacement
+owner starts the normal audio tail. For an ongoing confirmed
+hold, transfer its exemptions to the matching owner and recheck them
+against the current keyboard state.
+If the owner cannot install, end the hold before displaying the alert.
+
+See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)
+for side detection, recovery and peer handling.
