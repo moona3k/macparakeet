@@ -96,8 +96,13 @@ and that one shortcut's use never silently ends another's take.
 - These pre-held modifiers may stay down or be released. Pressing one again,
   adding a side or pressing another key interrupts the gesture unless the
   held-take peer rules below apply. Recovery preserves ongoing exemptions
-  without granting new ones to an active press. Recovery keeps the original
-  hold deadline, even when provisional capture has already started.
+  without granting new ones to an active press. While the trigger is down,
+  recovery keeps the original hold deadline.
+- If recovery finds the trigger up, a modified hold can finish normally
+  only if it was already confirmed and no recovery snapshot showed
+  interference. Cancel an interrupted hold even if the extra modifier
+  has since been released. Discard a still-provisional take silently,
+  since the snapshot cannot establish when the trigger went up.
 - A modified press never completes or arms a double tap and cannot start
   or stop hands-free recording. For a shared binding, releasing before
   the hold threshold discards any provisional take silently. Single-tap,
@@ -229,7 +234,9 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 - `HotkeyManagerTests` covers the pre-held exception in
   `testPreheldModifierAllowsPushToTalkOnlyAfter100msAndCanBeReleased`,
   recovery in `testModifiedHoldRecoveryKeepsOriginalDeadline` and
-  `testModifiedHoldRecoveryDetectsSecondControlEvenIfReleasedFirst`, and
+  `testModifiedHoldRecoveryDetectsSecondControlEvenIfReleasedFirst`, missed
+  releases in `testMissedModifiedReleasePreservesInterruptionAcrossRecoveries`
+  and `testMissedModifiedReleaseRequiresConfirmedHoldAndCleanSnapshot`, and
   Hyper release in `testSideSpecificLeftControlNotStuckAfterHyperReleaseOnOtherKey`.
 - `GlobalShortcutManagerTests` covers immediate actions in
   `testBareModifierIgnoresChordUntilReleasedAndAcceptsNextPress` and

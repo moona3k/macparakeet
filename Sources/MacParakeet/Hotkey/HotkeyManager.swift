@@ -1101,7 +1101,7 @@ public final class HotkeyManager {
 
     @discardableResult
     private func recoverFromDisabledTap(
-        flags: CGEventFlags? = nil,
+        flags suppliedFlags: CGEventFlags? = nil,
         triggerKeyPressed: Bool,
         timestampMs: UInt64
     ) -> [HotkeyGestureController.Output] {
@@ -1109,16 +1109,17 @@ public final class HotkeyManager {
         releaseObservedKeyCodes.removeAll(keepingCapacity: true)
         // A peer key released while the tap was down no longer excuses typing it.
         claimedPeerKeyCodes = claimedPeerKeyCodes.filter(sessionKeyStateProvider)
+        // Use the same snapshot for the trigger and any accompanying modifiers.
+        let flags = suppliedFlags ?? physicalFlagsProvider()
         let triggerPressed = currentPhysicalTriggerIsPressed(
             flags: flags,
             triggerKeyPressed: triggerKeyPressed
         )
 
         if trigger == .fn {
-            let currentFlags = flags ?? physicalFlagsProvider()
             let capsLockChangedWhileTapWasDisabled =
                 previousModifierFlags.contains(.maskAlphaShift)
-                != currentFlags.contains(.maskAlphaShift)
+                != flags.contains(.maskAlphaShift)
             let capsLockContaminatesCurrentGesture =
                 capsLockChangedWhileTapWasDisabled
                 && (targetModifierGestureIsActive || gestureController.hasPendingTriggerPress)
@@ -1126,11 +1127,11 @@ public final class HotkeyManager {
             // A peer key pressed while the tap was down is still peer input.
             if ownsHeldTake {
                 claimedPeerKeyCodes.formUnion(
-                    pressedNonFnKeyCodes.filter { peerInput.claimsKey($0, flags: currentFlags.rawValue) }
+                    pressedNonFnKeyCodes.filter { peerInput.claimsKey($0, flags: flags.rawValue) }
                 )
             }
             if triggerPressed,
-                passiveFnInputIsContaminated(flags: currentFlags)
+                passiveFnInputIsContaminated(flags: flags)
                     || capsLockContaminatesCurrentGesture
             {
                 cancelStartupTimer()
@@ -1150,6 +1151,8 @@ public final class HotkeyManager {
 
         switch activeRecordingMode {
         case .holdToTalk:
+            // Sync resets bareTap on release, even if an earlier recovery saw interference.
+            let wasInterrupted = trigger.kind == .modifier && !bareTap
             cancelStartupTimer()
             cancelHoldTimer()
             syncRecoveredTriggerState(
@@ -1172,9 +1175,14 @@ public final class HotkeyManager {
                 return outputs
             }
 
+            // A missed release has no event timestamp. Recovery time cannot
+            // qualify a provisional modified press as a completed hold.
+            let invalidModifiedHold =
+                preheld.pressStartedMs != nil
+                && (gestureController.hasPendingTriggerPress || recoveredTriggerIsContaminated(flags: flags))
             let outputs =
-                trigger.kind == .modifier
-                ? releaseModifier(timestampMs: timestampMs)
+                wasInterrupted || invalidModifiedHold
+                ? gestureController.nonBareTriggerReleased()
                 : gestureController.triggerReleased(timestampMs: timestampMs)
             preheld.endPress()
             handleOutputs(outputs)
@@ -1238,12 +1246,11 @@ public final class HotkeyManager {
     }
 
     private func currentPhysicalTriggerIsPressed(
-        flags: CGEventFlags? = nil,
+        flags currentFlags: CGEventFlags,
         triggerKeyPressed: Bool
     ) -> Bool {
         switch trigger.kind {
         case .modifier:
-            let currentFlags = flags ?? physicalFlagsProvider()
             if let targetKeyCode = trigger.modifierKeyCode {
                 guard let mask = targetMask, currentFlags.contains(mask) else { return false }
                 return ModifierKeyMatcher.sideSpecificModifierIsPressed(
@@ -1256,10 +1263,8 @@ public final class HotkeyManager {
             return triggerKeyPressed
         case .chord:
             guard triggerKeyPressed else { return false }
-            let currentFlags = flags ?? physicalFlagsProvider()
             return currentFlags.rawValue & requiredChordFlags == requiredChordFlags
         case .modifierChord:
-            let currentFlags = flags ?? physicalFlagsProvider()
             return ModifierKeyMatcher.modifierChordRequiredComponentsArePressed(
                 trigger: trigger,
                 flags: currentFlags
@@ -1270,7 +1275,7 @@ public final class HotkeyManager {
     }
 
     private func syncRecoveredTriggerState(
-        flags: CGEventFlags? = nil,
+        flags: CGEventFlags,
         triggerKeyPressed: Bool,
         triggerPressed: Bool
     ) {
@@ -1308,9 +1313,7 @@ public final class HotkeyManager {
         }
     }
 
-    private func recoveredTriggerIsContaminated(flags: CGEventFlags?, newSides: CGEventFlags = []) -> Bool {
-        let currentFlags = flags ?? physicalFlagsProvider()
-
+    private func recoveredTriggerIsContaminated(flags currentFlags: CGEventFlags, newSides: CGEventFlags = []) -> Bool {
         switch trigger.kind {
         case .modifier:
             guard let mask = targetMask else { return false }
