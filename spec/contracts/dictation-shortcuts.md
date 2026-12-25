@@ -101,8 +101,13 @@ and that one shortcut's use never silently ends another's take.
 - Recovery interrupts a modifier or modifier-only chord as soon as it
   detects interference. It cancels pending timers, silently discards a
   provisional take or cancels a confirmed hold. A later release does
-  not repeat the action. Before starting or confirming a modified hold,
-  the timers also check for a missed release or a new unclaimed modifier.
+  not repeat the action.
+- Before starting or confirming a hold, the timers recheck Control, Option,
+  Shift, Command and modifier-only chords. A side-specific single modifier
+  requires its generic flag and its side bit. When both side bits are absent,
+  the combined-session key state for the configured side can confirm it.
+  A modifier-only chord must still match in full, with the held-take peer
+  exemptions below. Passive Fn uses its own admission rules.
 - If recovery finds the trigger up, a modified hold can finish normally
   only if it was already confirmed and no recovery snapshot showed
   interference. Cancel an interrupted hold even if the extra modifier
@@ -146,7 +151,7 @@ flags, so another shortcut's keys reach the manager that owns a held take.
   trigger, the terminal key of a peer chord while its modifiers are held, and
   the Fn key macOS reports when Fn is a peer. When an event carries no side
   bits, a side-specific peer is not ruled out, so the generic flag falls back to
-  it, as side-specific triggers match when macOS reports only that flag.
+  it. This exemption cannot establish that the owner's trigger is still down.
 - A claimed peer key stays claimed until its keyUp, even if its chord modifiers
   release first. The claim ends with the take.
 - When macOS disables and re-enables a tap during a held take, held peer
@@ -249,6 +254,10 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 - `HotkeyManagerTests` checks recovery before startup in
   `testRecoveryInterruptsPendingPressBeforeCaptureUnlessCompanionWasInherited`
   and timer ordering in `testModifiedPressTimersCheckForMissedReleaseBeforeRecovery`.
+  `testSideSpecificTimersRejectStaleGenericControlAfterLeftControlRelease`,
+  `testGenericOnlyModifierTimerRequiresIndependentEvidenceOfTheConfiguredSide`
+  and `testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers` cover
+  the timer snapshots.
 
 The coordinator tests deliver every physical event to all managers with combined
 flags, in both delivery orders, for each owner trigger kind, and assert no

@@ -191,8 +191,10 @@ If the event tap misses the release, a later snapshot cannot establish how
 long the trigger was held. Discard a provisional modified press in this case.
 A confirmed hold still respects interference seen in any recovery snapshot.
 Recovery interrupts pending or active holds as soon as it sees interference.
-Since the timers can fire before recovery, they also check the current modifier
-flags before starting or confirming a hold with pre-held modifiers.
+Since timers can fire before recovery, they recheck the required modifier or
+full modifier-only chord before starting or confirming a hold. For a single
+side-specific trigger, a generic flag alone cannot establish that the configured
+side is down. When side bits are absent, check that key in the combined session.
 
 See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)
 for side detection, recovery and peer handling.

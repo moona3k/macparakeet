@@ -882,6 +882,7 @@ public final class HotkeyManager {
         flags: CGEventFlags,
         timestampMs: UInt64
     ) -> [HotkeyGestureController.Output] {
+        previousModifierFlags = flags
         let requiredPressed = ModifierKeyMatcher.modifierChordRequiredComponentsArePressed(
             trigger: trigger,
             flags: flags
@@ -1414,6 +1415,7 @@ public final class HotkeyManager {
         guard trigger.kind == .modifierChord else { return }
 
         let currentFlags = flags ?? physicalFlagsProvider()
+        previousModifierFlags = currentFlags
         modifierChordRequiredWasPressed = ModifierKeyMatcher.modifierChordRequiredComponentsArePressed(
             trigger: trigger,
             flags: currentFlags
@@ -1536,30 +1538,42 @@ public final class HotkeyManager {
     private func timerElapsed(_ timer: GestureTimer, flags suppliedFlags: CGEventFlags? = nil)
         -> [HotkeyGestureController.Output]
     {
-        // A modified press can lose its release while the tap is disabled.
-        // Validate the snapshot without consuming events still queued for delivery.
-        if preheld.pressStartedMs != nil, gestureController.hasPendingTriggerPress, let mask = targetMask {
-            let flags = suppliedFlags ?? physicalFlagsProvider()
-            // An opposite-side peer can coexist with the trigger but cannot replace it.
-            if let code = trigger.modifierKeyCode,
-                ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: flags, keyCode: code),
-                !ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: code)
-            {
-                return interruptModifierGesture()
+        // A release can be missed before the event tap recovers. Check the
+        // live snapshot without consuming events still queued for delivery.
+        if gestureController.hasPendingTriggerPress {
+            if trigger.kind == .modifierChord {
+                guard modifierChordIsExact(in: suppliedFlags ?? physicalFlagsProvider()) else {
+                    return interruptModifierGesture()
+                }
+            } else if trigger.kind == .modifier, trigger != .fn {
+                let flags = suppliedFlags ?? physicalFlagsProvider()
+                guard modifierStillHeldForTimer(in: flags), !recoveredTriggerIsContaminated(flags: flags) else {
+                    return interruptModifierGesture()
+                }
+                if preheld.pressStartedMs != nil {
+                    var snapshot = preheld
+                    let newSides = snapshot.observe(
+                        from: previousModifierFlags, to: flags, changedKeyCode: nil,
+                        timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
+                    )
+                    guard newSides.isEmpty else { return interruptModifierGesture() }
+                }
             }
-            var snapshot = preheld
-            let newSides = snapshot.observe(
-                from: previousModifierFlags, to: flags, changedKeyCode: nil,
-                timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
-            )
-            guard flags.contains(mask), newSides.isEmpty,
-                !recoveredTriggerIsContaminated(flags: flags)
-            else { return interruptModifierGesture() }
         }
         switch timer {
         case .startup: return gestureController.startupDebounceElapsed()
         case .hold: return gestureController.holdWindowElapsed()
         }
+    }
+
+    private func modifierStillHeldForTimer(in flags: CGEventFlags) -> Bool {
+        if currentPhysicalTriggerIsPressed(flags: flags, triggerKeyPressed: false) { return true }
+        // A remapper may omit both side bits. The generic flag alone is
+        // insufficient, so verify the configured key in the same session.
+        guard let code = trigger.modifierKeyCode, let mask = targetMask, flags.contains(mask),
+            !ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: flags, keyCode: code)
+        else { return false }
+        return sessionKeyStateProvider(code)
     }
 
     private func scheduleStartupTimer(after milliseconds: Int) {

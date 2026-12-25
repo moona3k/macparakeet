@@ -2595,6 +2595,8 @@ final class HotkeyManagerTests: XCTestCase {
         let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
         for trigger in [HotkeyTrigger.control, left] {
             let manager = makeManager(trigger: trigger)
+            // These events omit side bits. Left Control stays down through both timers.
+            manager.setPhysicalKeyStateProviderForTesting { $0 == 59 }
             func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
                 manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
             }
@@ -2735,6 +2737,40 @@ final class HotkeyManagerTests: XCTestCase {
                 XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
             }
             XCTAssertEqual(manager.recoverFromDisabledTapForTesting(flags: [], timestampMs: 1_600), [])
+        }
+    }
+
+    func testSideSpecificTimersRejectStaleGenericControlAfterLeftControlRelease() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        for started in [false, true] {
+            let manager = makeManager(trigger: left)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+            _ = manager.modifierFlagsChangedOutputsForTesting(
+                flags: [control, .maskShift], timestampMs: 1_100, changedKeyCode: 59)
+            let stale: CGEventFlags = [.maskControl, .maskShift]
+            if started {
+                XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                XCTAssertEqual(
+                    manager.holdWindowElapsedForTesting(flags: stale),
+                    [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
+            } else {
+                XCTAssertEqual(
+                    manager.startupDebounceElapsedForTesting(flags: stale), [.cancelStartupDebounce, .cancelHoldWindow])
+            }
+            XCTAssertEqual(manager.recoverFromDisabledTapForTesting(flags: [], timestampMs: 1_600), [])
+        }
+    }
+
+    func testGenericOnlyModifierTimerRequiresIndependentEvidenceOfTheConfiguredSide() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        for held in [false, true] {
+            let manager = makeManager(trigger: left)
+            manager.setPhysicalKeyStateProviderForTesting { held && $0 == 59 }
+            _ = manager.modifierFlagsChangedOutputsForTesting(
+                flags: .maskControl, timestampMs: 1_000, changedKeyCode: 59)
+            let start = manager.startupDebounceElapsedForTesting(flags: .maskControl)
+            XCTAssertEqual(start.contains(.startRecording(mode: .holdToTalk)), held)
         }
     }
 
@@ -3715,6 +3751,34 @@ final class HotkeyManagerTests: XCTestCase {
             manager.modifierChordFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_050),
             []
         )
+    }
+
+    func testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers() {
+        let trigger = HotkeyTrigger.modifierChord(modifiers: ["command", "option"])
+        let chord: CGEventFlags = [.maskCommand, .maskAlternate]
+        for started in [false, true] {
+            for flags: CGEventFlags in [.maskCommand, [chord, .maskControl], [chord, .maskShift]] {
+                let manager = HotkeyManager(trigger: trigger, peerTriggers: [.shift])
+                _ = manager.modifierChordFlagsChangedOutputsForTesting(flags: chord, timestampMs: 1_000)
+                if started {
+                    XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                    let hold = manager.holdWindowElapsedForTesting(flags: flags)
+                    if flags.contains(.maskShift) {
+                        XCTAssertEqual(hold, [])
+                        let release = manager.modifierChordFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_600)
+                        XCTAssertTrue(release.contains(.stopRecording))
+                        continue
+                    }
+                    XCTAssertEqual(
+                        hold, [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
+                } else {
+                    XCTAssertEqual(
+                        manager.startupDebounceElapsedForTesting(flags: flags),
+                        [.cancelStartupDebounce, .cancelHoldWindow])
+                }
+                XCTAssertEqual(manager.modifierChordFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_600), [])
+            }
+        }
     }
 
     func testMissedModifierChordReleasePreservesInterruptionAcrossRecoveries() {
