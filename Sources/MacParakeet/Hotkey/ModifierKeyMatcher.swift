@@ -30,6 +30,28 @@ enum ModifierKeyMatcher {
         return flags.contains(mask)
     }
 
+    /// Track even a rejected chord until release. A remapper may report
+    /// the target's side for the first time when a companion is released.
+    /// That transition must not look like a fresh bare press.
+    static func tracksModifierPress(
+        flags: CGEventFlags, mask: CGEventFlags, keyCode: UInt16?,
+        changedKeyCode: UInt16?, previouslyPressed: Bool
+    ) -> Bool {
+        guard let keyCode else { return flags.contains(mask) }
+        if flags.contains(mask), hasOtherModifiers(in: flags, excluding: mask),
+            !sideSpecificModifierSideIsPressed(flags: flags, keyCode: keyCode)
+        {
+            return true
+        }
+        return sideSpecificModifierIsPressed(
+            flags: flags, keyCode: keyCode, changedKeyCode: changedKeyCode, previouslyPressed: previouslyPressed
+        )
+    }
+
+    static func hasOtherModifiers(in flags: CGEventFlags, excluding allowed: CGEventFlags) -> Bool {
+        !flags.intersection(trackedModifierMasks).subtracting(allowed).isEmpty
+    }
+
     static func modifierChordRequiredComponentsArePressed(
         trigger: HotkeyTrigger,
         flags: CGEventFlags
@@ -85,12 +107,12 @@ enum ModifierKeyMatcher {
         if sideSpecificModifierSideIsPressed(flags: flags, keyCode: keyCode) {
             return sideSpecificModifierIsPressed(flags: flags, keyCode: keyCode)
         }
-        guard changedKeyCode == keyCode,
-              let modifierName = HotkeyTrigger.modifierName(forKeyCode: keyCode),
-              let mask = mask(for: modifierName) else {
-            return previouslyPressed
-        }
-        return flags.contains(mask)
+        // A remapper can release several modifiers in one event attributed
+        // to a different key. Only carry state while the generic flag is set.
+        guard let name = HotkeyTrigger.modifierName(forKeyCode: keyCode),
+            let mask = mask(for: name), flags.contains(mask)
+        else { return false }
+        return changedKeyCode == keyCode || previouslyPressed
     }
 
     static func oppositeSideModifierIsPressed(flags: CGEventFlags, keyCode: UInt16) -> Bool {
@@ -154,5 +176,74 @@ enum ModifierKeyMatcher {
         case "command": return .maskCommand
         default: return nil
         }
+    }
+}
+
+/// Tracks companions of a single push-to-talk modifier. A press can inherit
+/// existing modifiers, but it can never acquire more exemptions while held.
+struct PreheldModifiers {
+    private static let minimumAgeMs: UInt64 = 100
+    private static let masks: [CGEventFlags] = [
+        .maskControl, .maskAlternate, .maskShift, .maskCommand, .maskSecondaryFn,
+    ]
+    private var downSince: [UInt64: UInt64] = [:]
+    private(set) var allowed: CGEventFlags = []
+    private(set) var pressStartedMs: UInt64?
+
+    /// Returns newly pressed sides not claimed by another shortcut.
+    @discardableResult
+    mutating func observe(
+        from previous: CGEventFlags, to flags: CGEventFlags, changedKeyCode: UInt16?,
+        timestampMs: UInt64, heldPeers: HotkeyPeerInputPolicy
+    ) -> CGEventFlags {
+        var added = flags.subtracting(previous)
+        var unclaimedSides: CGEventFlags = []
+        // A second side can come down without changing the generic flag.
+        for code in HotkeyTrigger.sideSpecificModifierKeyCodes {
+            guard let mask = ModifierKeyMatcher.mask(for: HotkeyTrigger.modifierName(forKeyCode: code)),
+                flags.contains(mask)
+            else { continue }
+            let wasDown = ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: previous, keyCode: code)
+            let isDown = ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: code)
+            // A remapper may reveal a single side of an already-held
+            // modifier when a different key changes. That is not a new press.
+            if !wasDown, isDown, previous.contains(mask), changedKeyCode != code,
+                !ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: previous, keyCode: code),
+                !ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: flags, keyCode: code)
+            {
+                continue
+            }
+            if !wasDown && (isDown || changedKeyCode == code) {
+                added.insert(mask)
+                // A peer on the other side must not revoke the existing exemption.
+                if !heldPeers.claimsModifierKeyCode(code) { unclaimedSides.insert(mask) }
+            }
+        }
+        for mask in Self.masks {
+            if !flags.contains(mask) {
+                downSince[mask.rawValue] = nil
+            } else if added.contains(mask) || downSince[mask.rawValue] == nil {
+                downSince[mask.rawValue] = timestampMs
+            }
+        }
+        allowed.formIntersection(flags)
+        allowed.subtract(unclaimedSides)
+        return unclaimedSides
+    }
+
+    mutating func beginIfStable(_ companions: CGEventFlags, at timestampMs: UInt64) -> Bool {
+        for mask in Self.masks where companions.contains(mask) {
+            guard let start = downSince[mask.rawValue], timestampMs >= start,
+                timestampMs - start >= Self.minimumAgeMs
+            else { return false }
+        }
+        allowed = companions
+        pressStartedMs = timestampMs
+        return true
+    }
+
+    mutating func endPress() {
+        allowed = []
+        pressStartedMs = nil
     }
 }

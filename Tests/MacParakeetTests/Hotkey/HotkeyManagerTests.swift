@@ -2529,6 +2529,313 @@ final class HotkeyManagerTests: XCTestCase {
         )
     }
 
+    func testPreheldModifierAllowsPushToTalkOnlyAfter100msAndCanBeReleased() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let shift = sideSpecificFlags(CGEventFlags.maskShift.rawValue, leftShiftMask)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        for trigger in [HotkeyTrigger.control, left] {
+            for mode in [HotkeyGestureController.Mode.holdOnly, .doubleTapAndHold] {
+                for gap: UInt64 in [99, 100] {
+                    let manager = makeManager(trigger: trigger, gestureMode: mode)
+                    func change(
+                        _ flags: CGEventFlags, _ code: UInt16, _ time: UInt64
+                    ) -> [HotkeyGestureController.Output] {
+                        manager.modifierFlagsChangedOutputsForTesting(
+                            flags: flags, timestampMs: time, changedKeyCode: code)
+                    }
+                    _ = change(shift, 56, 1_000)
+                    // The remapper reports Control's side only on Shift release.
+                    let down = change([shift, .maskControl], 59, 1_000 + gap)
+                    XCTAssertEqual(down.contains(.scheduleStartupDebounce(milliseconds: 100)), gap == 100)
+                    XCTAssertEqual(change(control, 56, 1_150), [])
+                    XCTAssertEqual(
+                        manager.startupDebounceElapsedForTesting(),
+                        gap == 100 ? [.startRecording(mode: .holdToTalk)] : [])
+                    XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+                    XCTAssertEqual(change([], 59, 1_600).contains(.stopRecording), gap == 100)
+                }
+            }
+        }
+    }
+
+    func testPreheldModifiersNeverParticipateInTaps() {
+        for mode in [HotkeyGestureController.Mode.doubleTapAndHold, .doubleTapOnly, .singleTapToggle] {
+            let manager = makeManager(trigger: .control, gestureMode: mode)
+            func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+            }
+            if mode != .singleTapToggle {
+                _ = change(.maskControl, 59, 1_000)
+                XCTAssertTrue(change([], 59, 1_050).contains(.showReadyForSecondTap))
+            }
+            _ = change(.maskShift, 56, 1_080)
+            for time: UInt64 in [1_200, 1_350] {
+                let down = change([.maskShift, .maskControl], 59, time)
+                XCTAssertFalse(down.contains(.startRecording(mode: .persistent)))
+                XCTAssertEqual(down.contains(.scheduleStartupDebounce(milliseconds: 100)), mode == .doubleTapAndHold)
+                let up = change(.maskShift, 59, time + 40)
+                XCTAssertFalse(up.contains(.showReadyForSecondTap))
+                XCTAssertFalse(up.contains(.startRecording(mode: .persistent)))
+            }
+            _ = change([], 56, 1_420)
+            XCTAssertFalse(change(.maskControl, 59, 1_500).contains(.startRecording(mode: .persistent)))
+        }
+    }
+
+    func testPreheldShortcutDoesNotToggleAnExistingHandsFreeTake() {
+        let manager = makeManager(trigger: .control)
+        manager.resumeRecording(mode: .persistent)
+        _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(
+                flags: [.maskControl, .maskShift], timestampMs: 1_300, changedKeyCode: 59), [])
+        XCTAssertEqual(manager.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_500), [])
+        XCTAssertTrue(
+            manager.modifierFlagsChangedOutputsForTesting(flags: .maskControl, timestampMs: 1_800).contains(
+                .stopRecording))
+    }
+
+    func testPreheldReleaseDuringTakeIsAllowedButRepressInterrupts() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        for trigger in [HotkeyTrigger.control, left] {
+            let manager = makeManager(trigger: trigger)
+            func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+            }
+            _ = change(.maskShift, 56, 1_000)
+            _ = change([.maskShift, .maskAlternate], 58, 1_050)
+            _ = change([.maskShift, .maskAlternate, .maskControl], 59, 1_200)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+            XCTAssertEqual(change([.maskAlternate, .maskControl], 56, 1_700), [])
+            XCTAssertTrue(change([.maskShift, .maskAlternate, .maskControl], 56, 1_800).contains(.cancelRecording))
+            XCTAssertFalse(change([], 59, 1_900).contains(.stopRecording))
+        }
+    }
+
+    func testAllCompanionsMustBeOldAndTypingStillDiscardsProvisionalTake() {
+        let manager = makeManager(trigger: .control)
+        func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+            manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+        }
+        _ = change(.maskShift, 56, 1_000)
+        _ = change([.maskShift, .maskAlternate], 58, 1_190)
+        _ = change([.maskShift, .maskAlternate, .maskControl], 59, 1_200)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
+        _ = change(.maskShift, 59, 1_400)
+        _ = change([.maskShift, .maskControl], 59, 1_600)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        XCTAssertTrue(
+            manager.modifierKeyDownOutputsForTesting(keyCode: 8, timestampMs: 1_750)
+                .contains(.discardRecording(showReadyPill: false)))
+        XCTAssertFalse(change([], 59, 2_100).contains(.stopRecording))
+    }
+
+    func testPreheldShortPressDiscardsWithoutArmingEvenIfShiftReleasesFirst() {
+        let manager = makeManager(trigger: .control)
+        func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+            manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+        }
+        _ = change(.maskShift, 56, 1_000)
+        _ = change([.maskShift, .maskControl], 59, 1_100)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        manager.syncRecordingMode(.holdToTalk)
+        XCTAssertEqual(change(.maskControl, 56, 1_250), [])
+        let up = change([], 59, 1_300)
+        XCTAssertTrue(up.contains(.discardRecording(showReadyPill: false)))
+        XCTAssertFalse(up.contains(.showReadyForSecondTap))
+        XCTAssertTrue(change(.maskControl, 59, 1_400).contains(.scheduleStartupDebounce(milliseconds: 100)))
+    }
+
+    func testConfirmedModifiedHoldStopsWhenReleaseTimestampPrecedesTimer() {
+        let manager = makeManager(trigger: .control)
+        _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+        _ = manager.modifierFlagsChangedOutputsForTesting(
+            flags: [.maskControl, .maskShift], timestampMs: 1_100, changedKeyCode: 59)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        manager.syncRecordingMode(.holdToTalk)
+        XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+        // The timer ran before the already queued key-up was processed.
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_499, changedKeyCode: 59),
+            [.cancelStartupDebounce, .cancelHoldWindow, .stopRecording]
+        )
+    }
+
+    func testGenericModifiedHoldInterruptsWhenOtherSideOfTargetIsAdded() {
+        let manager = makeManager(trigger: .control)
+        let left = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        let both = left.union(CGEventFlags(rawValue: UInt64(NX_DEVICERCTLKEYMASK)))
+        _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+        _ = manager.modifierFlagsChangedOutputsForTesting(
+            flags: [left, .maskShift], timestampMs: 1_100, changedKeyCode: 59)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        manager.syncRecordingMode(.holdToTalk)
+        XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+        let second = manager.modifierFlagsChangedOutputsForTesting(
+            flags: [both, .maskShift], timestampMs: 1_600, changedKeyCode: 62)
+        XCTAssertTrue(second.contains(.cancelRecording))
+    }
+
+    func testPreheldLeftShiftAllowsOnlyConfiguredRightShiftPeerDuringTake() {
+        let rightShift = HotkeyTrigger(kind: .modifier, modifierName: "shift", keyCode: nil, modifierKeyCode: 60)
+        let left = sideSpecificFlags(CGEventFlags.maskShift.rawValue, leftShiftMask)
+        let both = sideSpecificFlags(CGEventFlags.maskShift.rawValue, leftShiftMask, rightShiftMask)
+        for hasPeer in [true, false] {
+            let manager = HotkeyManager(trigger: .control, peerTriggers: hasPeer ? [rightShift] : [])
+            func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+            }
+            _ = change(left, 56, 1_000)
+            _ = change([left, .maskControl], 59, 1_100)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+            let added = change([both, .maskControl], 60, 1_700)
+            XCTAssertEqual(added.contains(.cancelRecording), !hasPeer)
+            _ = change([left, .maskControl], 60, 1_800)
+            XCTAssertEqual(change(left, 59, 1_900).contains(.stopRecording), hasPeer)
+        }
+    }
+
+    func testPreheldModifiersSurviveTapRecoveryButCannotExcuseRemappedKey() {
+        let manager = makeManager(trigger: .control)
+        func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+            manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+        }
+        _ = change(.maskShift, 56, 1_000)
+        _ = change([.maskShift, .maskControl], 57, 1_100)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
+        _ = change(.maskShift, 57, 1_250)
+        _ = change([.maskShift, .maskControl], 59, 1_400)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
+        XCTAssertEqual(
+            manager.recoverFromDisabledTapForTesting(flags: [.maskShift, .maskControl], timestampMs: 1_900), [])
+        XCTAssertTrue(change(.maskShift, 59, 2_000).contains(.stopRecording))
+    }
+
+    func testGenericModifiersIgnoreSimultaneousChordAndAcceptNextBarePress() {
+        let bindings: [(HotkeyTrigger, CGEventFlags)] = [
+            (.control, .maskControl), (.option, .maskAlternate), (.shift, .maskShift), (.command, .maskCommand),
+        ]
+        for (trigger, bare) in bindings {
+            let manager = makeManager(trigger: trigger)
+            let hyper: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
+            XCTAssertEqual(
+                manager.modifierFlagsChangedOutputsForTesting(flags: hyper, timestampMs: 1_000, changedKeyCode: 55),
+                []
+            )
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
+            XCTAssertEqual(manager.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_500), [])
+
+            XCTAssertEqual(
+                manager.modifierFlagsChangedOutputsForTesting(flags: bare, timestampMs: 2_000),
+                [
+                    .scheduleStartupDebounce(milliseconds: FnKeyStateMachine.defaultStartupDebounceMs),
+                    .scheduleHoldWindow(milliseconds: FnKeyStateMachine.defaultTapThresholdMs),
+                ]
+            )
+        }
+    }
+
+    func testSingleTapToggleDoesNotArmWhenAnotherModifierIsReleasedFirst() {
+        let manager = makeManager(trigger: .control, gestureMode: .singleTapToggle)
+        let sequence: [CGEventFlags] = [.maskShift, [.maskShift, .maskControl], .maskControl, []]
+        for (index, flags) in sequence.enumerated() {
+            XCTAssertEqual(manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: UInt64(index)), [])
+        }
+        XCTAssertEqual(manager.modifierFlagsChangedOutputsForTesting(flags: .maskControl, timestampMs: 500), [])
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 550),
+            [.startRecording(mode: .persistent)]
+        )
+    }
+
+    func testReleasingCompanionCannotArmModifierWhenSideFirstBecomesKnown() {
+        let leftControl = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let manager = makeManager(trigger: leftControl, gestureMode: .singleTapToggle)
+        let left: CGEventFlags = [.maskControl, CGEventFlags(rawValue: UInt64(NX_DEVICELCTLKEYMASK))]
+        let events: [(CGEventFlags, UInt16)] = [([.maskShift, .maskControl], 56), (left, 56), ([], 59)]
+        for (index, event) in events.enumerated() {
+            XCTAssertEqual(
+                manager.modifierFlagsChangedOutputsForTesting(
+                    flags: event.0, timestampMs: UInt64(index), changedKeyCode: event.1),
+                []
+            )
+        }
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(flags: left, timestampMs: 500, changedKeyCode: 59), [])
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 550, changedKeyCode: 59),
+            [.startRecording(mode: .persistent)]
+        )
+    }
+
+    func testSideSpecificLeftControlIgnoresSyntheticHyperChord() {
+        let trigger = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let manager = makeManager(trigger: trigger)
+
+        // Synthetic chord with generic flags only, unlike the captured Raycast event below.
+        let outputs = manager.modifierFlagsChangedOutputsForTesting(
+            flags: [.maskControl, .maskAlternate, .maskShift, .maskCommand],
+            timestampMs: 1_000,
+            changedKeyCode: 59
+        )
+        XCTAssertEqual(outputs, [])
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
+    }
+
+    func testSideSpecificLeftControlCancelsWhenSyntheticModifiersFollow() {
+        let trigger = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let manager = makeManager(trigger: trigger)
+
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(
+                flags: [.maskControl],
+                timestampMs: 1_000,
+                changedKeyCode: 59
+            ),
+            [
+                .scheduleStartupDebounce(milliseconds: FnKeyStateMachine.defaultStartupDebounceMs),
+                .scheduleHoldWindow(milliseconds: FnKeyStateMachine.defaultTapThresholdMs),
+            ]
+        )
+        // Companion modifiers arrive without side bits or a usable keyCode.
+        let outputs = manager.modifierFlagsChangedOutputsForTesting(
+            flags: [.maskControl, .maskAlternate, .maskShift, .maskCommand],
+            timestampMs: 1_005,
+            changedKeyCode: 57
+        )
+        XCTAssertTrue(outputs.contains(.cancelStartupDebounce))
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [])
+    }
+
+    func testSideSpecificLeftControlNotStuckAfterHyperReleaseOnOtherKey() {
+        let trigger = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let manager = makeManager(trigger: trigger)
+
+        // Captured from Raycast Hyper: press and release both attributed to left command (55).
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(
+                flags: CGEventFlags(rawValue: 0x1e012b), timestampMs: 1_000, changedKeyCode: 55),
+            []
+        )
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_500, changedKeyCode: 55),
+            []
+        )
+
+        // The next real left-control press must start the gesture right away.
+        XCTAssertEqual(
+            manager.modifierFlagsChangedOutputsForTesting(
+                flags: CGEventFlags(rawValue: 0x40101), timestampMs: 3_000, changedKeyCode: 59),
+            [
+                .scheduleStartupDebounce(milliseconds: FnKeyStateMachine.defaultStartupDebounceMs),
+                .scheduleHoldWindow(milliseconds: FnKeyStateMachine.defaultTapThresholdMs),
+            ]
+        )
+    }
+
     func testHoldOnlySideSpecificCommandCancelsBeforeStartupWhenUsedAsChord() {
         let trigger = HotkeyTrigger(kind: .modifier, modifierName: "command", keyCode: nil, modifierKeyCode: 54)
         let manager = makeManager(trigger: trigger, gestureMode: .holdOnly)
@@ -2749,6 +3056,20 @@ final class HotkeyManagerTests: XCTestCase {
                 .scheduleHoldWindow(milliseconds: FnKeyStateMachine.defaultTapThresholdMs),
             ]
         )
+    }
+
+    func testOppositeSideChordWithoutSideFlagsInterruptsDoubleTap() {
+        let rightCommand = HotkeyTrigger(kind: .modifier, modifierName: "command", keyCode: nil, modifierKeyCode: 54)
+        let manager = makeManager(trigger: rightCommand)
+        func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+            manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+        }
+
+        let firstPress = change(.maskCommand, 54, 1_000)
+        XCTAssertTrue(change([], 54, 1_050).contains(.showReadyForSecondTap))
+        XCTAssertEqual(change([.maskCommand, .maskShift], 55, 1_100), [.cancelStartupDebounce, .cancelHoldWindow])
+        XCTAssertEqual(change([], 55, 1_150), [])
+        XCTAssertEqual(change(.maskCommand, 54, 1_200), firstPress)
     }
 
     func testSideSpecificRightOptionIgnoresPressWhenLeftOptionAlreadyHeld() {

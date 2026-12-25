@@ -82,6 +82,28 @@ and that one shortcut's use never silently ends another's take.
 - Transform CLI assignment respects both additional keys and keeps its existing
   collision error shape.
 
+### Bare modifier presses
+
+- Generic and side-specific Control, Option, Shift and Command reject modifiers
+  arriving together, including remapped Hyper events. Latched Caps Lock is
+  ignored. Releasing other modifiers cannot re-arm a rejected press.
+- Push-to-talk also accepts a fresh trigger press if every other modifier
+  (including Fn) has been down for at least 100 ms at that point. The age
+  comes from observed events and does not add a timer. The opposite side
+  of a side-specific trigger is still excluded. Passive Fn keeps its own rules.
+- These pre-held modifiers may stay down or be released. Pressing one again,
+  adding a side or pressing another key interrupts the gesture unless the
+  held-take peer rules below apply. Recovery preserves ongoing exemptions
+  without granting new ones to an active press.
+- A modified press never completes or arms a double tap and cannot start
+  or stop hands-free recording. For a shared binding, releasing before
+  the hold threshold discards any provisional take silently. Single-tap,
+  double-tap-only and immediate global actions require an isolated press.
+- A release that clears the generic modifier flag clears the remembered
+  press even when the event names another key. The next bare press works
+  immediately. While a gesture is active, additional generic modifier flags
+  can interrupt it even without device-side bits, subject to the peer rules below.
+
 ### Ownership, Escape, and discard
 
 - A hold-to-talk recording can only resume its owning shortcut after mode sync
@@ -94,8 +116,8 @@ and that one shortcut's use never silently ends another's take.
   they stay blocked until the flow resets them. Escape is never consumed, so it
   still reaches the front app whether or not it cancels.
 - Discarding a provisional hold take (quick tap or interrupting key) releases
-  the other taps that the start suppressed; the discarding tap keeps its
-  second-tap window.
+  the other taps that the start suppressed. Only a bare quick tap keeps
+  its second-tap window.
 
 ### Owner-peer interference
 
@@ -121,8 +143,9 @@ flags, so another shortcut's keys reach the manager that owns a held take.
 - Everything else still interrupts: ordinary typing, a chord's terminal key
   without its modifiers, another key under a chord prefix, an unconfigured
   modifier, and the opposite side of a side-specific peer.
-- Suppressed peers never acquire ownership. Before a take starts, any other
-  input still interrupts the pending press. Owner release always executes and
+- Suppressed peers never acquire ownership. Before a take starts, new
+  input still interrupts the pending press. Releasing a pre-held modifier
+  remains allowed. Owner release always executes and
   stops the take once.
 - Matching follows the physical event the way the peer recognizes itself. It is
   not `HotkeyTrigger.overlaps`, which compares configurations. Interruption is

@@ -52,6 +52,7 @@ public final class HotkeyManager {
     private var targetModifierWasPressed = false
     /// Previous modifier flags snapshot for deriving side-specific transitions from flagsChanged.
     private var previousModifierFlags: CGEventFlags = []
+    private var preheld = PreheldModifiers()
     /// True when the current modifier press is actively driving the gesture state machine.
     private var targetModifierGestureIsActive = false
     /// Edge detection for keyCode triggers: true while the trigger key is physically held.
@@ -204,6 +205,7 @@ public final class HotkeyManager {
         cancelStopTailTimer()
         targetModifierWasPressed = false
         previousModifierFlags = []
+        preheld = PreheldModifiers()
         targetModifierGestureIsActive = false
         triggerKeyIsPressed = false
         chordKeyDownSettled = false
@@ -300,53 +302,90 @@ public final class HotkeyManager {
         timestampMs: UInt64,
         changedKeyCode: UInt16? = nil
     ) -> [HotkeyGestureController.Output] {
-        if let targetKeyCode = trigger.modifierKeyCode {
-            // ── Side-specific detection (e.g. right-option only) ──
-            let wasPressed = targetModifierWasPressed
-            let isPressed = ModifierKeyMatcher.sideSpecificModifierIsPressed(
-                flags: flags,
-                keyCode: targetKeyCode,
-                changedKeyCode: changedKeyCode,
-                previouslyPressed: wasPressed
+        guard let mask = targetMask else { return [] }
+        let canHold = trigger != .fn && (gestureMode == .holdOnly || gestureMode == .doubleTapAndHold)
+        let previouslyAllowed = preheld.allowed
+        var newSides: CGEventFlags = []
+        if canHold {
+            newSides = preheld.observe(
+                from: previousModifierFlags, to: flags, changedKeyCode: changedKeyCode,
+                timestampMs: timestampMs, heldPeers: ownsHeldTake ? peerInput : .none
             )
-            targetModifierWasPressed = isPressed
+        }
+        let wasPressed = targetModifierWasPressed
+        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
+            flags: flags, mask: mask, keyCode: trigger.modifierKeyCode,
+            changedKeyCode: changedKeyCode, previouslyPressed: wasPressed
+        )
 
-            if isPressed != wasPressed {
-                if isPressed {
-                    guard !ModifierKeyMatcher.oppositeSideModifierIsPressed(
-                        flags: flags,
-                        keyCode: targetKeyCode,
-                        changedKeyCode: changedKeyCode
-                    ) else {
-                        return []
+        if targetModifierWasPressed != wasPressed {
+            if targetModifierWasPressed {
+                let companions = flags.intersection(ModifierKeyMatcher.trackedModifierMasks).subtracting(mask)
+                var outputs: [HotkeyGestureController.Output] = []
+                if trigger != .fn, !companions.isEmpty {
+                    // A remapper can report a chord under a companion's key code.
+                    // Only a fresh target press may inherit already-held modifiers.
+                    guard canHold, activeRecordingMode == nil,
+                        isFreshModifierPress(flags: flags, changedKeyCode: changedKeyCode),
+                        !previousModifierFlags.contains(mask),
+                        preheld.beginIfStable(companions, at: timestampMs)
+                    else {
+                        bareTap = false
+                        return gestureMode == .singleTapToggle ? [] : gestureController.interrupted()
                     }
-
-                    targetModifierGestureIsActive = true
-                    bareTap = true
-                    if gestureMode == .singleTapToggle {
-                        return []
+                    // Never let a modified press complete a pending double tap.
+                    if gestureController.hasPendingTriggerPress {
+                        outputs = gestureController.interrupted()
                     }
-                    return gestureController.triggerPressed(timestampMs: timestampMs)
                 }
 
-                guard targetModifierGestureIsActive else {
-                    logReleaseIgnoredIfRecording()
+                if let keyCode = trigger.modifierKeyCode,
+                    ModifierKeyMatcher.oppositeSideModifierIsPressed(
+                        flags: flags, keyCode: keyCode, changedKeyCode: changedKeyCode
+                    )
+                {
+                    preheld.endPress()
+                    return outputs
+                }
+
+                targetModifierGestureIsActive = true
+                // Modifier down — start bare-tap tracking
+                bareTap = true
+                if trigger == .fn {
+                    reconcilePassiveFnKeyState()
+                    if passiveFnInputIsContaminated(flags: flags) {
+                        logFnAdmissionRejected(flags: flags)
+                        targetModifierGestureIsActive = false
+                        bareTap = false
+                        return interruptPendingPassiveFnWindow()
+                    }
+                }
+                if gestureMode == .singleTapToggle {
                     return []
                 }
-                targetModifierGestureIsActive = false
-
-                let outputs: [HotkeyGestureController.Output]
-                if bareTap {
-                    outputs = gestureMode == .singleTapToggle
-                        ? gestureController.triggerPressed(timestampMs: timestampMs)
-                        : gestureController.triggerReleased(timestampMs: timestampMs)
-                } else {
-                    outputs = gestureMode == .singleTapToggle ? [] : gestureController.nonBareTriggerReleased()
-                }
-                bareTap = true
-                return outputs
+                return outputs + gestureController.triggerPressed(timestampMs: timestampMs)
             }
 
+            defer { preheld.endPress() }
+            guard targetModifierGestureIsActive else {
+                logReleaseIgnoredIfRecording()
+                return []
+            }
+            targetModifierGestureIsActive = false
+            let outputs: [HotkeyGestureController.Output]
+            if bareTap {
+                outputs =
+                    gestureMode == .singleTapToggle
+                    ? gestureController.triggerPressed(timestampMs: timestampMs)
+                    : releaseModifier(timestampMs: timestampMs)
+            } else {
+                outputs = gestureMode == .singleTapToggle ? [] : gestureController.nonBareTriggerReleased()
+            }
+            bareTap = true
+            return outputs
+        }
+
+        if let targetKeyCode = trigger.modifierKeyCode {
             // Prefer side-specific flag transitions, but include the changed
             // modifier keyCode as a fallback when macOS only reports the
             // generic modifier bit.
@@ -355,9 +394,20 @@ public final class HotkeyManager {
                     from: previousModifierFlags,
                     to: flags,
                     changedKeyCode: changedKeyCode
-                ).subtracting([targetKeyCode])
+                ).subtracting([targetKeyCode]).filter { code in
+                    guard let mask = ModifierKeyMatcher.mask(for: HotkeyTrigger.modifierName(forKeyCode: code)),
+                        previouslyAllowed.contains(mask)
+                    else { return true }
+                    // A release of an inherited modifier is harmless. A new
+                    // side or a re-press has already revoked the exemption.
+                    return flags.contains(mask) && !preheld.allowed.contains(mask)
+                }
             )
-            if targetModifierGestureIsActive, !changedTrackedModifiers.isEmpty {
+            // Synthesized events may provide only generic flags and an
+            // unrelated key code, leaving changedTrackedModifiers empty.
+            if targetModifierGestureIsActive,
+                !changedTrackedModifiers.isEmpty || hasOtherModifiers(in: flags, excluding: mask)
+            {
                 bareTap = false
                 return gestureMode == .singleTapToggle ? [] : gestureController.interrupted()
             }
@@ -375,49 +425,6 @@ public final class HotkeyManager {
                 return gestureMode == .singleTapToggle ? [] : gestureController.interrupted()
             }
             return []
-        }
-
-        guard let mask = targetMask else { return [] }
-
-        // ── Generic detection (either side) ──
-        let isPressed = flags.contains(mask)
-        if isPressed != targetModifierWasPressed {
-            targetModifierWasPressed = isPressed
-
-            if isPressed {
-                targetModifierGestureIsActive = true
-                // Modifier down — start bare-tap tracking
-                bareTap = true
-                if trigger == .fn {
-                    reconcilePassiveFnKeyState()
-                    if passiveFnInputIsContaminated(flags: flags) {
-                        logFnAdmissionRejected(flags: flags)
-                        targetModifierGestureIsActive = false
-                        bareTap = false
-                        return interruptPendingPassiveFnWindow()
-                    }
-                }
-                if gestureMode == .singleTapToggle {
-                    return []
-                }
-                return gestureController.triggerPressed(timestampMs: timestampMs)
-            }
-
-            guard targetModifierGestureIsActive else {
-                logReleaseIgnoredIfRecording()
-                return []
-            }
-            targetModifierGestureIsActive = false
-            let outputs: [HotkeyGestureController.Output]
-            if bareTap {
-                outputs = gestureMode == .singleTapToggle
-                    ? gestureController.triggerPressed(timestampMs: timestampMs)
-                    : gestureController.triggerReleased(timestampMs: timestampMs)
-            } else {
-                outputs = gestureMode == .singleTapToggle ? [] : gestureController.nonBareTriggerReleased()
-            }
-            bareTap = true
-            return outputs
         }
 
         // Additional modifier changes invalidate the "bare modifier" assumption
@@ -444,15 +451,36 @@ public final class HotkeyManager {
             return interruptPendingPassiveFnWindow()
         }
 
-        guard targetModifierGestureIsActive else { return [] }
-        let activeTrackedModifiers = flags.intersection(ModifierKeyMatcher.trackedModifierMasks)
-        let nonTargetTrackedModifiers = activeTrackedModifiers
-            .subtracting(mask)
-            .subtracting(peerModifierFlags(in: flags, excluding: mask))
-        guard !nonTargetTrackedModifiers.isEmpty else { return [] }
+        // A generic binding still has only one trigger during a modified hold.
+        // Adding its other side does not change the generic mask.
+        let addedTargetSide = preheld.pressStartedMs != nil && newSides.contains(mask)
+        guard targetModifierGestureIsActive, addedTargetSide || hasOtherModifiers(in: flags, excluding: mask) else {
+            return []
+        }
 
         bareTap = false
         return gestureMode == .singleTapToggle ? [] : gestureController.interrupted()
+    }
+
+    private func isFreshModifierPress(flags: CGEventFlags, changedKeyCode: UInt16?) -> Bool {
+        if let keyCode = trigger.modifierKeyCode {
+            if let changedKeyCode { return changedKeyCode == keyCode }
+            return ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: keyCode)
+        }
+        guard let changedKeyCode else { return true }
+        return HotkeyTrigger.modifierName(forKeyCode: changedKeyCode) == trigger.modifierName
+    }
+
+    private func releaseModifier(timestampMs: UInt64) -> [HotkeyGestureController.Output] {
+        // Keep the normal provisional capture. A short modified press must
+        // discard it silently instead of opening the double-tap window.
+        if gestureMode == .doubleTapAndHold, gestureController.hasPendingTriggerPress,
+            let start = preheld.pressStartedMs,
+            timestampMs < start || timestampMs - start < UInt64(tapThresholdMs)
+        {
+            return gestureController.nonBareTriggerReleased()
+        }
+        return gestureController.triggerReleased(timestampMs: timestampMs)
     }
 
     private func modifierKeyDownOutputs(
@@ -939,6 +967,11 @@ public final class HotkeyManager {
         ownsHeldTake ? peerInput.claimedModifierFlags(in: flags, excluding: own) : []
     }
 
+    private func hasOtherModifiers(in flags: CGEventFlags, excluding mask: CGEventFlags) -> Bool {
+        let peers = peerModifierFlags(in: flags, excluding: mask)
+        return ModifierKeyMatcher.hasOtherModifiers(in: flags, excluding: mask.union(peers).union(preheld.allowed))
+    }
+
     /// Drops the modifier keys that belong to peer shortcuts.
     private func unclaimedByPeers(_ keyCodes: Set<UInt16>) -> Set<UInt16> {
         ownsHeldTake ? keyCodes.filter { !peerInput.claimsModifierKeyCode($0) } : keyCodes
@@ -1008,6 +1041,13 @@ public final class HotkeyManager {
         // ending; resuming it would ignore a re-press until the tail stops
         // capture under the held trigger.
         guard stopTailTimer == nil else { return }
+        // Capture startup confirms our provisional recording. Promoting it
+        // to a full hold here would turn a quick modified tap into Cancel.
+        if mode == .holdToTalk, ownsHeldTake, preheld.pressStartedMs != nil,
+            gestureController.hasPendingTriggerPress
+        {
+            return
+        }
         if let resumeMode = Self.resumeMode(mode, for: gestureMode) {
             resumeRecording(mode: resumeMode)
         } else {
@@ -1119,7 +1159,10 @@ public final class HotkeyManager {
             )
             guard !triggerPressed else { return [] }
 
-            let outputs = gestureController.triggerReleased(timestampMs: timestampMs)
+            let outputs = trigger.kind == .modifier
+                ? releaseModifier(timestampMs: timestampMs)
+                : gestureController.triggerReleased(timestampMs: timestampMs)
+            preheld.endPress()
             handleOutputs(outputs)
             return outputs
 
@@ -1168,6 +1211,7 @@ public final class HotkeyManager {
         modifierChordRequiredWasPressed = false
         modifierChordBlockedUntilRelease = false
         activeRecordingMode = nil
+        preheld.endPress()
         bareTap = true
         gestureController.reset()
         reconcilePassiveFnKeyState()
@@ -1255,14 +1299,7 @@ public final class HotkeyManager {
         switch trigger.kind {
         case .modifier:
             guard let mask = targetMask else { return false }
-            let activeTrackedModifiers = currentFlags.intersection(ModifierKeyMatcher.trackedModifierMasks)
-            if !activeTrackedModifiers
-                .subtracting(mask)
-                .subtracting(peerModifierFlags(in: currentFlags, excluding: mask))
-                .isEmpty
-            {
-                return true
-            }
+            if hasOtherModifiers(in: currentFlags, excluding: mask) { return true }
             if trigger == .fn {
                 if !pressedNonFnKeyCodes.subtracting(claimedPeerKeyCodes).isEmpty {
                     return true
@@ -1347,17 +1384,17 @@ public final class HotkeyManager {
     }
 
     private func syncModifierPressedState(flags: CGEventFlags? = nil) {
-        guard trigger.kind == .modifier else { return }
+        guard let mask = targetMask else { return }
 
         let currentFlags = flags ?? physicalFlagsProvider()
-        if let targetKeyCode = trigger.modifierKeyCode {
-            targetModifierWasPressed = ModifierKeyMatcher.sideSpecificModifierIsPressed(
-                flags: currentFlags,
-                keyCode: targetKeyCode
-            )
-        } else {
-            targetModifierWasPressed = ModifierKeyMatcher.modifierIsPressed(trigger: trigger, flags: currentFlags)
-        }
+        preheld.observe(
+            from: previousModifierFlags, to: currentFlags, changedKeyCode: nil,
+            timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
+        )
+        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
+            flags: currentFlags, mask: mask, keyCode: trigger.modifierKeyCode,
+            changedKeyCode: nil, previouslyPressed: false
+        )
         previousModifierFlags = currentFlags
 
         if !targetModifierWasPressed {
