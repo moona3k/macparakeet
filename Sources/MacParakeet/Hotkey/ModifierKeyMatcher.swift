@@ -197,6 +197,7 @@ struct PreheldModifiers {
     private(set) var inherited: CGEventFlags = []
     private(set) var allowed: CGEventFlags = []
     private(set) var pressStartedMs: UInt64?
+    var awaitingReleaseEvent = false
 
     /// Returns newly pressed sides not claimed by another shortcut.
     @discardableResult
@@ -254,6 +255,7 @@ struct PreheldModifiers {
     }
 
     mutating func endPress() {
+        awaitingReleaseEvent = false
         inherited = []
         allowed = []
         pressStartedMs = nil

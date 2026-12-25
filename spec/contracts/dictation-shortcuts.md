@@ -114,11 +114,21 @@ and that one shortcut's use never silently ends another's take.
   delivered release can use its event timestamp. If both release and
   re-press are entirely missed between observations, identical snapshots
   cannot distinguish them from one continuous hold.
+- A clean recovery with an unmodified trigger still down keeps its original
+  hold timer. Repeated recoveries do not extend the threshold. Typing after
+  confirmation follows the normal cancellation and Undo rules.
 - When one shortcut serves both hands-free and push-to-talk
   (`doubleTapAndHold`), a gap reported by the event tap during an unconfirmed
   press with pre-held modifiers cancels the pending start or silently discards
   provisional audio. Even a clean held snapshot cannot confirm or restart
-  the old deadline. Release and press again to start a new take.
+  the old deadline. Before starting or confirming capture, the timers check
+  that the tap is enabled and main has processed every interruption.
+  Release and press again to start a new take.
+- If monitoring is continuous but the hold timer sees the trigger up
+  before its release event arrives, allow one 100 ms delivery window for
+  provisional audio from a modified press. Only a matching release event
+  can qualify the hold using its timestamp. A timeout, a re-press or a gap
+  discards the provisional audio. The hold threshold itself does not move.
 - A dedicated push-to-talk shortcut (`holdOnly`) keeps its pending start
   across a gap if the trigger remains down and recovery finds no interference.
   Capture starts as an active hold with no provisional phase. Having other
@@ -279,6 +289,10 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   `testGenericOnlyModifierTimerRequiresIndependentEvidenceOfTheConfiguredSide`
   and `testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers` cover
   the timer snapshots.
+- `testRecoveryPreservesOriginalBareHoldTimerAndUndo` checks the original
+  deadline. `testModifiedHoldDeadlineCannotBeatAQueuedTapInterruption` and
+  `testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline` exercise
+  callback ordering. `BackgroundEventTapTests` verifies interruption counting.
 - `testModifiedHoldTimerRemembersCompanionReleaseEvenIfBothEventsWereMissed`
   and `testHoldTimerTracksInheritedShiftSeparatelyFromItsOppositePeer` check
   the lifetime of a companion exemption. The coordinator covers listener

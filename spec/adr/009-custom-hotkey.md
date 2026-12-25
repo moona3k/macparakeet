@@ -196,6 +196,14 @@ full modifier-only chord before starting or confirming a hold. For a single
 side-specific trigger, a generic flag alone cannot establish that the configured
 side is down. When side bits are absent, check that key in the combined session.
 
+A clean recovery preserves the original deadline for an unmodified press.
+Before re-enabling a disabled tap, count the interruption. The timers for a
+modified shared press reject a disabled tap or an interruption that the main
+queue has yet to process. If the tap is healthy but the hold timer sees the
+trigger up before the relay delivers its release, wait once for 100 ms.
+Only the matching release timestamp can establish the press duration.
+Discard provisional audio on timeout instead of confirming from a later press.
+
 Process queued releases before sampling the keyboard. An observed companion
 release ends its exemption, even when only a timer saw it and a peer still
 holds the opposite side. If the tap reports an interruption, a held snapshot

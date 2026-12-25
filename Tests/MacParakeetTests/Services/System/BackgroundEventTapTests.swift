@@ -104,6 +104,27 @@ final class BackgroundEventTapTests: XCTestCase {
         event.post(tap: .cgSessionEventTap)
     }
 
+    func testReenabledTapIsDiscontinuousUntilOwnerProcessesEveryGap() throws {
+        guard
+            let tap = BackgroundEventTap.start(
+                options: .listenOnly,
+                eventsOfInterest: 1 << CGEventType.keyDown.rawValue,
+                handler: { _, event in Unmanaged.passUnretained(event) }
+            )
+        else {
+            throw XCTSkip("Event tap creation needs Input Monitoring permission")
+        }
+        defer { tap.stop() }
+        XCTAssertTrue(tap.hasContinuousDelivery(afterProcessing: 0))
+        EventTapThread.shared.performAndWait {
+            tap.reenableAfterInterruption()
+            tap.reenableAfterInterruption()
+        }
+        XCTAssertFalse(tap.hasContinuousDelivery(afterProcessing: 0))
+        XCTAssertFalse(tap.hasContinuousDelivery(afterProcessing: 1))
+        XCTAssertTrue(tap.hasContinuousDelivery(afterProcessing: 2))
+    }
+
     func testStartStopCyclesDoNotAccumulateTaps() throws {
         let baseline = try XCTUnwrap(eventTapCountForThisProcess())
         for _ in 0..<10 {
@@ -119,6 +140,7 @@ final class BackgroundEventTapTests: XCTestCase {
             XCTAssertFalse(CFRunLoopContainsSource(CFRunLoopGetMain(), source, .commonModes))
             tap.stop()
             tap.stop()
+            XCTAssertFalse(tap.hasContinuousDelivery(afterProcessing: 0))
             XCTAssertNil(tap.runLoopSourceForTesting)
         }
         XCTAssertEqual(eventTapCountForThisProcess(), baseline)

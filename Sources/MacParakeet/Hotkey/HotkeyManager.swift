@@ -43,6 +43,7 @@ public final class HotkeyManager {
     /// Bumped on every start and stop so events forwarded by an earlier tap
     /// are dropped instead of driving the current session.
     private var tapGeneration: UInt64 = 0
+    private var processedInterruptions: UInt64 = 0
     /// Mirrors the tap-thread filter for the `…ForTesting` decision seams.
     private var testingTapFilter: HotkeyTapFilter
     private var startupTimer: DispatchWorkItem?
@@ -190,6 +191,7 @@ public final class HotkeyManager {
         }
 
         backgroundTap = tap
+        processedInterruptions = 0
         recoverFromDisabledTap()
 
         return true
@@ -236,6 +238,7 @@ public final class HotkeyManager {
     fileprivate func process(_ tapEvent: HotkeyTapEvent) {
         switch tapEvent {
         case .tapReenabled:
+            processedInterruptions &+= 1
             // macOS disabled the tap (slow callback or secure input) and the
             // tap thread re-enabled it; resync with the physical key state.
             AudioCaptureDiagnostics.append(
@@ -317,6 +320,14 @@ public final class HotkeyManager {
             changedKeyCode: changedKeyCode, previouslyPressed: wasPressed
         )
 
+        if preheld.awaitingReleaseEvent {
+            // Only the original trigger's key-up can supply the missing timestamp.
+            guard !flags.contains(mask), let changedKeyCode,
+                modifierEventIdentifiesTrigger(flags: flags, changedKeyCode: changedKeyCode),
+                !recoveredTriggerIsContaminated(flags: flags)
+            else { return interruptModifierGesture() }
+        }
+
         if targetModifierWasPressed != wasPressed {
             if targetModifierWasPressed {
                 let companions = flags.intersection(ModifierKeyMatcher.trackedModifierMasks).subtracting(mask)
@@ -325,7 +336,7 @@ public final class HotkeyManager {
                     // A remapper can report a chord under a companion's key code.
                     // Only a fresh target press may inherit already-held modifiers.
                     guard canHold, activeRecordingMode == nil,
-                        isFreshModifierPress(flags: flags, changedKeyCode: changedKeyCode),
+                        modifierEventIdentifiesTrigger(flags: flags, changedKeyCode: changedKeyCode),
                         !previousModifierFlags.contains(mask),
                         preheld.beginIfStable(companions, at: timestampMs)
                     else {
@@ -461,7 +472,7 @@ public final class HotkeyManager {
         return gestureMode == .singleTapToggle ? [] : gestureController.interrupted()
     }
 
-    private func isFreshModifierPress(flags: CGEventFlags, changedKeyCode: UInt16?) -> Bool {
+    private func modifierEventIdentifiesTrigger(flags: CGEventFlags, changedKeyCode: UInt16?) -> Bool {
         if let keyCode = trigger.modifierKeyCode {
             if let changedKeyCode { return changedKeyCode == keyCode }
             return ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: keyCode)
@@ -632,11 +643,15 @@ public final class HotkeyManager {
         return outputs
     }
 
-    func holdWindowElapsedForTesting(flags: CGEventFlags? = nil) -> [HotkeyGestureController.Output] {
-        let outputs = timerElapsed(.hold, flags: flags ?? previousModifierFlags)
+    func holdWindowElapsedForTesting(
+        flags: CGEventFlags? = nil, continuousDelivery: Bool? = nil
+    ) -> [HotkeyGestureController.Output] {
+        let outputs = timerElapsed(.hold, flags: flags ?? previousModifierFlags, continuousDelivery: continuousDelivery)
         rememberRecordingState(for: outputs)
         return outputs
     }
+
+    var scheduledHoldTimerForTesting: DispatchWorkItem? { holdTimer }
 
     func syncModifierPressedStateForTesting(flags: CGEventFlags) {
         syncModifierPressedState(flags: flags)
@@ -1170,7 +1185,11 @@ public final class HotkeyManager {
             }
         } else {
             cancelStartupTimer()
-            cancelHoldTimer()
+            // Keep the original deadline for a clean, still-pending hold.
+            // Interrupted gestures cancel it through their outputs below.
+            if !triggerPressed || !gestureController.hasPendingTriggerPress {
+                cancelHoldTimer()
+            }
         }
 
         let isModifierGesture = trigger.kind == .modifier || trigger.kind == .modifierChord
@@ -1540,9 +1559,9 @@ public final class HotkeyManager {
         case startup, hold
     }
 
-    private func timerElapsed(_ timer: GestureTimer, flags suppliedFlags: CGEventFlags? = nil)
-        -> [HotkeyGestureController.Output]
-    {
+    private func timerElapsed(
+        _ timer: GestureTimer, flags suppliedFlags: CGEventFlags? = nil, continuousDelivery: Bool? = nil
+    ) -> [HotkeyGestureController.Output] {
         // A release can be missed before the event tap recovers. Check the
         // live snapshot without consuming events still queued for delivery.
         if gestureController.hasPendingTriggerPress {
@@ -1552,6 +1571,21 @@ public final class HotkeyManager {
                 }
             } else if trigger.kind == .modifier, trigger != .fn {
                 let flags = suppliedFlags ?? physicalFlagsProvider()
+                if preheld.pressStartedMs != nil, gestureMode == .doubleTapAndHold {
+                    let continuous =
+                        continuousDelivery
+                        ?? backgroundTap?.hasContinuousDelivery(afterProcessing: processedInterruptions) ?? true
+                    guard continuous, !preheld.awaitingReleaseEvent else { return interruptModifierGesture() }
+                    if timer == .hold, hasProvisionalModifiedHold, let mask = targetMask,
+                        !flags.contains(mask), !recoveredTriggerIsContaminated(flags: flags)
+                    {
+                        // The session can show key-up before its event reaches the relay.
+                        // Give that timestamp one bounded delivery window. Never promote
+                        // this press from a later snapshot.
+                        preheld.awaitingReleaseEvent = true
+                        return [.scheduleHoldWindow(milliseconds: 100)]
+                    }
+                }
                 guard modifierStillHeldForTimer(in: flags), !recoveredTriggerIsContaminated(flags: flags) else {
                     return interruptModifierGesture()
                 }

@@ -85,13 +85,24 @@ public final class BackgroundEventTap: @unchecked Sendable {
     public typealias Handler = (_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>?
 
     private let handler: Handler
-    // Tap-thread state.
+    // Publish a gap before re-enabling the port. Timer checks must not
+    // wait for the tap thread or rely on main-queue notification order.
+    private let deliveryLock = NSLock()
+    private var interruptions: UInt64 = 0
     private var tap: CFMachPort?
+    // Tap-thread state.
     private var source: CFRunLoopSource?
     private var retainedSelf: Unmanaged<BackgroundEventTap>?
 
     private init(handler: @escaping Handler) {
         self.handler = handler
+    }
+
+    /// True only while the tap is enabled and its owner has processed every
+    /// disable notification. Each new tap starts with zero interruptions.
+    public func hasContinuousDelivery(afterProcessing count: UInt64) -> Bool {
+        guard let port = deliveryLock.withLock({ tap }), CGEvent.tapIsEnabled(tap: port) else { return false }
+        return deliveryLock.withLock { tap != nil && interruptions == count }
     }
 
     /// Creates and enables the tap on the tap thread. Returns nil when macOS
@@ -113,8 +124,11 @@ public final class BackgroundEventTap: @unchecked Sendable {
     /// inside this tap's own handler.
     public func stop() {
         EventTapThread.shared.performAndWait {
-            EventTapTeardown.tearDown(tap: tap, source: source, runLoop: EventTapThread.shared.runLoop)
-            tap = nil
+            let port = deliveryLock.withLock {
+                defer { tap = nil }
+                return tap
+            }
+            EventTapTeardown.tearDown(tap: port, source: source, runLoop: EventTapThread.shared.runLoop)
             source = nil
             // Release last: this may deallocate self. `performAndWait` holds
             // the caller's reference, so it cannot happen mid-teardown.
@@ -148,7 +162,7 @@ public final class BackgroundEventTap: @unchecked Sendable {
             retained.release()
             return false
         }
-        tap = created
+        deliveryLock.withLock { tap = created }
         retainedSelf = retained
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0)
         CFRunLoopAddSource(EventTapThread.shared.runLoop, source, .commonModes)
@@ -156,11 +170,17 @@ public final class BackgroundEventTap: @unchecked Sendable {
         return true
     }
 
+    func reenableAfterInterruption() {
+        precondition(EventTapThread.shared.isCurrent)
+        deliveryLock.withLock { interruptions &+= 1 }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap {
-                CGEvent.tapEnable(tap: tap, enable: true)
-            }
+            reenableAfterInterruption()
             _ = handler(type, event)
             return Unmanaged.passUnretained(event)
         }

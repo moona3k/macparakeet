@@ -2716,6 +2716,71 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(manager.recoverFromDisabledTapForTesting(flags: [], timestampMs: 1_700), [])
     }
 
+    func testRecoveryPreservesOriginalBareHoldTimerAndUndo() throws {
+        for trigger in [HotkeyTrigger.control, .fromKeyCode(105)] {
+            let manager = makeManager(trigger: trigger)
+            defer { manager.stop() }
+            let modifier = trigger == .control
+            let flags: CGEventFlags = modifier ? .maskControl : []
+            manager.setPhysicalFlagsProviderForTesting { flags }
+            manager.processForTesting(
+                type: modifier ? .flagsChanged : .keyDown, keyCode: modifier ? 59 : 105, flags: flags,
+                timestampMs: 1_000)
+            let deadline = try XCTUnwrap(manager.scheduledHoldTimerForTesting)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            for time: UInt64 in [1_150, 1_350] {
+                XCTAssertEqual(
+                    manager.recoverFromDisabledTapForTesting(
+                        flags: flags, triggerKeyPressed: !modifier, timestampMs: time), [])
+                XCTAssertTrue(manager.scheduledHoldTimerForTesting === deadline)
+                XCTAssertFalse(deadline.isCancelled)
+            }
+            deadline.perform()
+            var cancelled = false
+            manager.onCancelRecording = { cancelled = true }
+            manager.onDiscardRecording = { _ in XCTFail("Confirmed hold lost its Undo window") }
+            manager.processForTesting(type: .keyDown, keyCode: 8, flags: flags, timestampMs: 1_600)
+            XCTAssertTrue(cancelled)
+        }
+    }
+
+    func testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline() {
+        let cases: [(UInt64, UInt16, HotkeyGestureController.Output)] = [
+            (1_499, 59, .discardRecording(showReadyPill: false)),
+            (1_550, 59, .stopRecording),
+            (1_550, 56, .discardRecording(showReadyPill: false)),
+        ]
+        for (releaseMs, code, expected) in cases {
+            let manager = makeManager(trigger: .control)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+            _ = manager.modifierFlagsChangedOutputsForTesting(
+                flags: [.maskShift, .maskControl], timestampMs: 1_100, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            // The session already sees Control up. Its event is still on the tap thread.
+            XCTAssertEqual(
+                manager.holdWindowElapsedForTesting(flags: .maskShift), [.scheduleHoldWindow(milliseconds: 100)])
+            let release = manager.modifierFlagsChangedOutputsForTesting(
+                flags: .maskShift, timestampMs: releaseMs, changedKeyCode: code)
+            XCTAssertEqual(release, [.cancelStartupDebounce, .cancelHoldWindow, expected])
+        }
+    }
+
+    func testModifiedHoldDeadlineCannotBeatAQueuedTapInterruption() {
+        let manager = makeManager(trigger: .control)
+        let held: CGEventFlags = [.maskControl, .maskShift]
+        _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
+        _ = manager.modifierFlagsChangedOutputsForTesting(flags: held, timestampMs: 1_100, changedKeyCode: 59)
+        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+        manager.syncRecordingMode(.holdToTalk)
+        // The tap has reported a gap, but main has not processed it yet.
+        let deadline = manager.holdWindowElapsedForTesting(flags: held, continuousDelivery: false)
+        XCTAssertEqual(deadline, [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
+        XCTAssertEqual(manager.recoverFromDisabledTapForTesting(flags: held, timestampMs: 1_550), [])
+        let release = manager.modifierFlagsChangedOutputsForTesting(
+            flags: .maskShift, timestampMs: 1_600, changedKeyCode: 59)
+        XCTAssertEqual(release, [])
+    }
+
     func testModifiedPressTimersCheckForMissedReleaseBeforeRecovery() {
         for started in [false, true] {
             let manager = makeManager(trigger: .control)
@@ -2726,7 +2791,10 @@ final class HotkeyManagerTests: XCTestCase {
                 XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
                 manager.syncRecordingMode(.holdToTalk)
                 XCTAssertEqual(
-                    manager.holdWindowElapsedForTesting(flags: .maskShift),
+                    manager.holdWindowElapsedForTesting(flags: .maskShift), [.scheduleHoldWindow(milliseconds: 100)])
+                // A re-press at timeout cannot qualify the original press.
+                XCTAssertEqual(
+                    manager.holdWindowElapsedForTesting(flags: [.maskShift, .maskControl]),
                     [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
             } else {
                 XCTAssertEqual(
