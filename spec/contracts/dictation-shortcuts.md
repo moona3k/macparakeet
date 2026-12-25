@@ -134,8 +134,15 @@ and that one shortcut's use never silently ends another's take.
   wait with or without pre-held modifiers. The owner's side can be up
   while the opposite side stays down for a configured peer. In that case
   wait for the owner's release even though the generic flag is still set.
-  A timeout, a re-press, interference or a monitoring gap cancels the wait
-  and discards any provisional audio.
+  At the hold deadline the same wait applies when both side bits are
+  absent and the combined session reports the configured key up.
+- A modifier-only chord shared by both roles still has to match in full
+  at startup. At the hold deadline, if a required component is up and
+  no unclaimed modifier is down, allow the same single 100 ms wait for
+  the first required release. The event must identify a component that
+  is no longer down. A later snapshot cannot confirm the hold.
+- For either wait, a timeout, a re-press, interference or a monitoring
+  gap cancels the wait and discards any provisional audio.
 - Delayed releases of inherited companions neither end nor extend the wait.
   A release event queued before a timer snapshot cannot restore a companion
   the timer saw released. A subsequent press still interrupts the take.
@@ -166,13 +173,16 @@ and that one shortcut's use never silently ends another's take.
 - When replacing or suspending listeners, finish a pending push-to-talk
   stop immediately. Do not report the stop as cancelled or start another
   audio tail.
-- For a held Control, Option, Shift or Command shortcut, process undelivered
-  input from the retiring tap in order. Apply the same typing, extra modifier
-  and peer rules as during live input. Stop at the first interruption that
-  ends the take or the first release of the configured trigger, including
-  its side when configured. Another key's timestamp cannot establish the
-  hold duration. A monitoring gap invalidates a provisional hold that needs
-  continuous monitoring. A later gap cannot invalidate an earlier release.
+- For a held Control, Option, Shift, Command or modifier-only chord shortcut,
+  process undelivered input from the retiring tap in order. Apply the same
+  typing, extra modifier and peer rules as during live input. Stop at the
+  first interruption that ends the take or the first release of the trigger,
+  its configured side when applicable. A remapped release under another key
+  cannot qualify a pending hold. If a timer already confirmed a hold,
+  process that release as live input. An early timestamp can still disprove
+  the hold, and a later press cannot inherit it.
+  A gap invalidates a provisional hold that needs continuous monitoring.
+  A later gap cannot invalidate an earlier release.
 - When a qualifying release is still queued and the owner is replaced,
   the replacement starts the normal push-to-talk audio tail once. If no
   owner replaces it, finish the valid take immediately.
@@ -320,6 +330,9 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 - `HotkeyManagerTests` checks recovery before startup in
   `testRecoveryPreservesInheritedCompanionBeforeCaptureOnlyForHoldOnlyMode`
   and timer ordering in `testModifiedPressTimersCheckForMissedReleaseBeforeRecovery`.
+  `testSideSpecificDeadlineWaitsForReleaseWhenOnlyGenericFlagsRemain`,
+  `testModifierChordDeadlineWaitsForTheFirstRequiredRelease`,
+  `testChordReleaseWindowRequiresCleanMatchingInputDuringRefresh`,
   `testSideSpecificTimersRejectStaleGenericControlAfterLeftControlRelease`,
   `testGenericOnlyModifierTimerRequiresIndependentEvidenceOfTheConfiguredSide`
   and `testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers` cover
@@ -329,6 +342,7 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   `testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline` exercise
   callback ordering. `BackgroundEventTapTests` verifies interruption counting.
 - `testRefreshOrdersQueuedTapInterruptionsAndModifierReleases`,
+  `testRefreshCannotTransferAPromotedHoldAfterRemappedRelease`,
   `testRefreshProcessesQueuedInputOnlyUntilTheOwnerRelease` and
   `testRefreshRequiresQueuedReleaseToIdentifyTheTrigger` cover which
   release can settle a take during refresh.

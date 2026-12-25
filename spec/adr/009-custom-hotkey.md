@@ -213,7 +213,11 @@ even after timer confirmation. Short modified presses discard silently.
 Short bare presses retain their double-tap behavior. A replacement listener
 uses the same side evidence as the timer to recognize an ongoing hold.
 If only the opposite side remains down for a peer, wait for the owner's
-release just as when the generic modifier flag clears.
+release just as when the generic modifier flag clears. At the hold deadline,
+also wait when neither side bit is present and the session reports the
+configured key up. A shared modifier-only chord may wait for its first
+required release at that deadline if no unclaimed modifier is down.
+The full chord is still required to start capture.
 
 Process queued releases before sampling the keyboard. An observed companion
 release ends its exemption, even when only a timer saw it and a peer still
@@ -221,11 +225,12 @@ holds the opposite side. If the tap reports an interruption, a held snapshot
 cannot rule out a release and re-press during the gap. A shared shortcut
 with pre-held modifiers therefore needs a fresh press if it was still
 unconfirmed. Discard provisional audio silently. When listeners change,
-finish an already pending stop immediately. For a held single modifier,
-process queued input in order through the first interruption that ends
-the take or the first release of the configured trigger. A different key
-cannot supply the release timestamp. For a valid queued release, the
-replacement owner starts the normal audio tail. For an ongoing confirmed
+finish an already pending stop immediately. For single modifiers and
+modifier-only chords, process queued input in order until the take ends.
+A different key cannot qualify a pending single-modifier hold. After timer
+confirmation, a remapped release still ends the original press and can
+reveal that it was short. For a valid queued release, the replacement
+owner starts the normal audio tail. For an ongoing confirmed
 hold, transfer its exemptions to the matching owner and recheck them
 against the current keyboard state.
 If the owner cannot install, end the hold before displaying the alert.

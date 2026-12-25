@@ -2926,6 +2926,21 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
+    func testSideSpecificDeadlineWaitsForReleaseWhenOnlyGenericFlagsRemain() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        for duration: UInt64 in [399, 400] {
+            let manager = makeManager(trigger: left)
+            _ = manager.modifierFlagsChangedOutputsForTesting(flags: control, timestampMs: 1_000, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(
+                manager.holdWindowElapsedForTesting(flags: .maskControl), [.scheduleHoldWindow(milliseconds: 100)])
+            let up = manager.modifierFlagsChangedOutputsForTesting(
+                flags: [], timestampMs: 1_000 + duration, changedKeyCode: 59)
+            XCTAssertTrue(up.contains(duration < 400 ? .discardRecording(showReadyPill: true) : .stopRecording))
+        }
+    }
+
     func testSideSpecificTimersRejectStaleGenericControlAfterLeftControlRelease() {
         let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
         let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
@@ -2937,6 +2952,8 @@ final class HotkeyManagerTests: XCTestCase {
             let stale: CGEventFlags = [.maskControl, .maskShift]
             if started {
                 XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                XCTAssertEqual(
+                    manager.holdWindowElapsedForTesting(flags: stale), [.scheduleHoldWindow(milliseconds: 100)])
                 XCTAssertEqual(
                     manager.holdWindowElapsedForTesting(flags: stale),
                     [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
@@ -3000,6 +3017,28 @@ final class HotkeyManagerTests: XCTestCase {
             switch (gapFirst, manager.stopForRefresh()) {
             case (true, .discard), (false, .stop): break
             default: XCTFail("Unexpected refresh decision for gapFirst=\(gapFirst)")
+            }
+        }
+    }
+
+    func testRefreshCannotTransferAPromotedHoldAfterRemappedRelease() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        for trigger in [HotkeyTrigger.control, left] {
+            for duration: UInt64 in [399, 400] {
+                let manager = makeManager(trigger: trigger)
+                _ = manager.modifierFlagsChangedOutputsForTesting(
+                    flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+                _ = manager.modifierFlagsChangedOutputsForTesting(
+                    flags: [control, .maskShift], timestampMs: 1_000, changedKeyCode: 59)
+                XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                manager.queueModifierChangeForTesting(flags: [], code: 55, timestampMs: 1_000 + duration)
+                manager.queueModifierChangeForTesting(flags: control, code: 59, timestampMs: 1_405)
+                XCTAssertEqual(manager.holdWindowElapsedForTesting(flags: control), [])
+                switch (duration, manager.stopForRefresh()) {
+                case (399, .discard), (400, .stop): break
+                default: XCTFail("The replacement must not inherit the original press")
+                }
             }
         }
     }
@@ -4083,6 +4122,43 @@ final class HotkeyManagerTests: XCTestCase {
         )
     }
 
+    func testModifierChordDeadlineWaitsForTheFirstRequiredRelease() {
+        let trigger = HotkeyTrigger.modifierChord(modifiers: ["command", "option"])
+        for duration: UInt64 in [399, 400] {
+            let manager = makeManager(trigger: trigger)
+            _ = manager.modifierChordFlagsChangedOutputsForTesting(
+                flags: [.maskCommand, .maskAlternate], timestampMs: 1_000)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(
+                manager.holdWindowElapsedForTesting(flags: .maskCommand), [.scheduleHoldWindow(milliseconds: 100)])
+            let up = manager.modifierChordFlagsChangedOutputsForTesting(
+                flags: .maskCommand, timestampMs: 1_000 + duration)
+            XCTAssertTrue(up.contains(duration < 400 ? .discardRecording(showReadyPill: true) : .stopRecording))
+            XCTAssertEqual(manager.modifierChordFlagsChangedOutputsForTesting(flags: [], timestampMs: 1_600), [])
+        }
+    }
+
+    func testChordReleaseWindowRequiresCleanMatchingInputDuringRefresh() {
+        let trigger = HotkeyTrigger.modifierChord(modifiers: ["command", "option"])
+        for code: UInt16 in [58, 56, 55] {
+            for interrupted in [false, true] {
+                let manager = makeManager(trigger: trigger)
+                _ = manager.modifierChordFlagsChangedOutputsForTesting(
+                    flags: [.maskCommand, .maskAlternate], timestampMs: 1_000)
+                XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                XCTAssertEqual(
+                    manager.holdWindowElapsedForTesting(flags: .maskCommand), [.scheduleHoldWindow(milliseconds: 100)])
+                manager.syncRecordingMode(.holdToTalk)
+                if interrupted { manager.queueTapInterruptionForTesting() }
+                manager.queueModifierChangeForTesting(flags: .maskCommand, code: code, timestampMs: 1_400)
+                switch (code == 58 && !interrupted, manager.stopForRefresh()) {
+                case (true, .stop), (false, .discard): break
+                default: XCTFail("Only the released Option key can settle this hold")
+                }
+            }
+        }
+    }
+
     func testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers() {
         let trigger = HotkeyTrigger.modifierChord(modifiers: ["command", "option"])
         let chord: CGEventFlags = [.maskCommand, .maskAlternate]
@@ -4099,8 +4175,14 @@ final class HotkeyManagerTests: XCTestCase {
                         XCTAssertTrue(release.contains(.stopRecording))
                         continue
                     }
-                    XCTAssertEqual(
-                        hold, [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
+                    if flags == .maskCommand {
+                        XCTAssertEqual(hold, [.scheduleHoldWindow(milliseconds: 100)])
+                        let timeout = manager.holdWindowElapsedForTesting(flags: chord)
+                        XCTAssertTrue(timeout.contains(.discardRecording(showReadyPill: false)))
+                    } else {
+                        XCTAssertEqual(
+                            hold, [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: false)])
+                    }
                 } else {
                     XCTAssertEqual(
                         manager.startupDebounceElapsedForTesting(flags: flags),

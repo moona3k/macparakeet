@@ -265,14 +265,12 @@ public final class HotkeyManager {
         switch trigger.kind {
         case .disabled:
             return
-        case .modifier:
+        case .modifier, .modifierChord:
             handleModifierEvent(event)
         case .keyCode:
             handleKeyCodeEvent(event)
         case .chord:
             handleChordEvent(event)
-        case .modifierChord:
-            handleModifierChordEvent(event)
         }
     }
 
@@ -285,6 +283,9 @@ public final class HotkeyManager {
 
     private func modifierEventOutputs(_ event: KeyEventSnapshot) -> [HotkeyGestureController.Output] {
         let timestampMs = UInt64(event.timestamp / 1_000_000)
+        if trigger.kind == .modifierChord {
+            return modifierChordEventOutputs(event, timestampMs: timestampMs)
+        }
         switch event.type {
         case .flagsChanged:
             return modifierFlagsChangedOutputs(
@@ -919,33 +920,26 @@ public final class HotkeyManager {
 
     // MARK: - Modifier-Only Chord Trigger Path
 
-    private func handleModifierChordEvent(_ event: KeyEventSnapshot) {
-        let type = event.type
-        let timestampMs = UInt64(event.timestamp / 1_000_000)
-
-        if type == .flagsChanged {
-            handleOutputs(
-                modifierChordFlagsChangedOutputs(
-                    flags: event.flags,
-                    timestampMs: timestampMs
-                )
-            )
-        } else if type == .keyDown {
-            handleOutputs(
-                modifierChordKeyDownOutputs(
-                    keyCode: event.keyCode,
-                    flags: event.flags,
-                    timestampMs: timestampMs
-                )
-            )
-        } else if type == .keyUp {
+    private func modifierChordEventOutputs(
+        _ event: KeyEventSnapshot, timestampMs: UInt64
+    ) -> [HotkeyGestureController.Output] {
+        switch event.type {
+        case .flagsChanged:
+            return modifierChordFlagsChangedOutputs(
+                flags: event.flags, timestampMs: timestampMs, changedKeyCode: UInt16(event.keyCode))
+        case .keyDown:
+            return modifierChordKeyDownOutputs(keyCode: event.keyCode, flags: event.flags, timestampMs: timestampMs)
+        case .keyUp:
             releasePeerKey(UInt16(event.keyCode))
+        default: break
         }
+        return []
     }
 
     private func modifierChordFlagsChangedOutputs(
         flags: CGEventFlags,
-        timestampMs: UInt64
+        timestampMs: UInt64,
+        changedKeyCode: UInt16? = nil
     ) -> [HotkeyGestureController.Output] {
         previousModifierFlags = flags
         let requiredPressed = ModifierKeyMatcher.modifierChordRequiredComponentsArePressed(
@@ -956,19 +950,31 @@ public final class HotkeyManager {
         let wasRequiredPressed = modifierChordRequiredWasPressed
         modifierChordRequiredWasPressed = requiredPressed
 
+        if preheld.awaitingReleaseEvent, requiredPressed {
+            if exactPressed, let changedKeyCode, peerInput.claimsModifierKeyCode(changedKeyCode) { return [] }
+            return interruptModifierGesture()
+        }
+
         guard requiredPressed else {
             modifierChordBlockedUntilRelease = false
             guard modifierChordGestureIsActive else {
                 bareTap = true
                 return []
             }
+            if ownsHeldTake, gestureController.hasPendingTriggerPress,
+                !cleanChordRelease(in: flags, changedKeyCode: changedKeyCode)
+            {
+                return interruptModifierGesture()
+            }
+            preheld.awaitingReleaseEvent = false
             modifierChordGestureIsActive = false
 
             let outputs: [HotkeyGestureController.Output]
             if bareTap {
-                outputs = gestureMode == .singleTapToggle
+                outputs =
+                    gestureMode == .singleTapToggle
                     ? gestureController.triggerPressed(timestampMs: timestampMs)
-                    : gestureController.triggerReleased(timestampMs: timestampMs)
+                    : gestureController.modifierReleased(timestampMs: timestampMs, modifiedSince: nil)
             } else {
                 outputs = gestureMode == .singleTapToggle ? [] : gestureController.nonBareTriggerReleased()
             }
@@ -1010,6 +1016,7 @@ public final class HotkeyManager {
             return escapeOutputs()
         } else if !HotkeyTrigger.isFnKeyCode(UInt16(keyCode)) {
             if claimPeerKeyDown(UInt16(keyCode), flags: flags.rawValue) { return [] }
+            if preheld.awaitingReleaseEvent { return interruptModifierGesture() }
             if modifierChordGestureIsActive {
                 bareTap = false
             }
@@ -1069,9 +1076,9 @@ public final class HotkeyManager {
                         flags: event.flags, mask: mask, keyCode: trigger.modifierKeyCode,
                         changedKeyCode: code, previouslyPressed: true)
                 {
-                    // A different key's timestamp cannot qualify a missed release.
+                    // An unrelated event cannot qualify a pending hold. After
+                    // confirmation, still process it to catch a short release.
                     if gestureController.hasPendingTriggerPress { return .discard }
-                    continue
                 }
                 let outputs = modifierEventOutputs(event)
                 if event.type == .flagsChanged { previousModifierFlags = event.flags }
@@ -1119,6 +1126,32 @@ public final class HotkeyManager {
         let peerHeld = peerModifierFlags(
             in: flags, excluding: CGEventFlags(rawValue: trigger.modifierChordEventFlags))
         return ModifierKeyMatcher.modifierChordMatches(trigger: trigger, flags: flags.subtracting(peerHeld))
+    }
+
+    /// The chord is incomplete. Only missing components are allowed, and a
+    /// delivered release must name one of those components.
+    private func cleanChordRelease(in flags: CGEventFlags, changedKeyCode: UInt16? = nil) -> Bool {
+        let required = CGEventFlags(rawValue: trigger.modifierChordEventFlags)
+        guard !hasOtherModifiers(in: flags, excluding: required) else { return false }
+        let sides = trigger.modifierChordKeyCodes
+        for code in sides {
+            if let opposite = HotkeyTrigger.oppositeModifierKeyCode(for: code),
+                !sides.contains(opposite),
+                ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: opposite)
+            {
+                return false
+            }
+        }
+        guard let changedKeyCode else { return true }
+        return trigger.normalizedModifierChordComponents.contains { component in
+            if let code = component.keyCode {
+                return code == changedKeyCode
+                    && !ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: code)
+            }
+            guard let mask = ModifierKeyMatcher.mask(for: component.modifierName) else { return false }
+            return HotkeyTrigger.modifierName(forKeyCode: changedKeyCode) == component.modifierName
+                && !flags.contains(mask)
+        }
     }
 
     /// True when a keyDown belongs to a peer shortcut and must not interrupt
@@ -1678,44 +1711,39 @@ public final class HotkeyManager {
     ) -> [HotkeyGestureController.Output] {
         // A release can be missed before the event tap recovers. Check the
         // live snapshot without consuming events still queued for delivery.
-        if gestureController.hasPendingTriggerPress {
-            if trigger.kind == .modifierChord {
-                guard modifierChordIsExact(in: suppliedFlags ?? physicalFlagsProvider()) else {
-                    return interruptModifierGesture()
-                }
-            } else if trigger.kind == .modifier, trigger != .fn {
-                let flags = suppliedFlags ?? physicalFlagsProvider()
-                let released = targetMask.map { modifierReleasedInSnapshot(flags, mask: $0) } ?? false
-                if gestureMode == .doubleTapAndHold,
-                    preheld.pressStartedMs != nil || preheld.awaitingReleaseEvent || released
-                {
-                    let continuous =
-                        continuousDelivery
-                        ?? backgroundTap?.hasContinuousDelivery(afterProcessing: processedInterruptions) ?? true
-                    guard continuous, !preheld.awaitingReleaseEvent else { return interruptModifierGesture() }
-                    // A bare tap can arm hands-free even before capture starts.
-                    let pendingBareTap = timer == .startup && !ownsHeldTake && preheld.pressStartedMs == nil
-                    if pendingBareTap || (timer == .hold && ownsHeldTake),
-                        released, !recoveredTriggerIsContaminated(flags: flags)
-                    {
-                        // The session can show key-up before its event reaches the relay.
-                        // Give that timestamp one bounded delivery window. Never promote
-                        // this press from a later snapshot.
-                        preheld.awaitingReleaseEvent = true
-                        return [.scheduleHoldWindow(milliseconds: 100)]
+        if gestureController.hasPendingTriggerPress,
+            trigger.kind == .modifierChord || (trigger.kind == .modifier && trigger != .fn)
+        {
+            guard !preheld.awaitingReleaseEvent else { return interruptModifierGesture() }
+            let flags = suppliedFlags ?? physicalFlagsProvider()
+            let pressed = currentPhysicalTriggerIsPressed(flags: flags, triggerKeyPressed: false)
+            if gestureMode == .doubleTapAndHold, preheld.pressStartedMs != nil || !pressed {
+                let continuous =
+                    continuousDelivery
+                    ?? backgroundTap?.hasContinuousDelivery(afterProcessing: processedInterruptions) ?? true
+                guard continuous else { return interruptModifierGesture() }
+                if !pressed {
+                    // A timer can see key-up ahead of the event carrying its timestamp.
+                    // Never start or promote capture from this incomplete snapshot.
+                    let pendingBareTap =
+                        timer == .startup && !ownsHeldTake && preheld.pressStartedMs == nil
+                        && targetMask.map { !flags.contains($0) } == true
+                    let clean =
+                        trigger.kind == .modifierChord
+                        ? cleanChordRelease(in: flags) : !recoveredTriggerIsContaminated(flags: flags)
+                    guard clean, pendingBareTap || (timer == .hold && ownsHeldTake) else {
+                        return interruptModifierGesture()
                     }
+                    preheld.awaitingReleaseEvent = true
+                    return [.scheduleHoldWindow(milliseconds: 100)]
                 }
-                guard currentPhysicalTriggerIsPressed(flags: flags, triggerKeyPressed: false),
-                    !recoveredTriggerIsContaminated(flags: flags)
-                else {
-                    return interruptModifierGesture()
-                }
-                if preheld.pressStartedMs != nil {
-                    let newSides = preheld.observeTimer(
-                        flags, at: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
-                    )
-                    guard newSides.isEmpty else { return interruptModifierGesture() }
-                }
+            }
+            guard pressed, !recoveredTriggerIsContaminated(flags: flags) else { return interruptModifierGesture() }
+            if preheld.pressStartedMs != nil {
+                let newSides = preheld.observeTimer(
+                    flags, at: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
+                )
+                guard newSides.isEmpty else { return interruptModifierGesture() }
             }
         }
         switch timer {
@@ -1839,7 +1867,7 @@ private final class HotkeyTapRelay: @unchecked Sendable {
     private let generation: UInt64
     private let trigger: HotkeyTrigger
 
-    // Single-modifier listeners need the undelivered prefix if main replaces
+    // Modifier and modifier-only chord listeners need queued input if main replaces
     // the tap. Never hold this lock while running gesture or app callbacks.
     private let pendingLock = NSLock()
     private var pending: ArraySlice<HotkeyTapEvent> = []
@@ -1877,7 +1905,7 @@ private final class HotkeyTapRelay: @unchecked Sendable {
     }
 
     func forward(_ tapEvent: HotkeyTapEvent) {
-        let tracked = trigger.kind == .modifier && trigger != .fn
+        let tracked = trigger.kind == .modifierChord || (trigger.kind == .modifier && trigger != .fn)
         if tracked { pendingLock.withLock { pending.append(tapEvent) } }
         DispatchQueue.main.async { [self] in
             guard let manager, manager.isCurrentTap(generation) else { return }
