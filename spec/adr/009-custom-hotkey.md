@@ -171,10 +171,10 @@ separate from the measured runner boundary. See the
 [experiment](../../docs/research/2026-10-30-1286-quartz-state/README.md) and
 [shortcut contract](../contracts/dictation-shortcuts.md).
 
-## Amendment: Bare modifier shortcuts and pre-held modifiers (#1360)
+## Amendment: Bare modifier shortcuts and pre-held modifiers (2026-12-25)
 
 Remappers can send an entire chord such as Hyper in a single event and
-attribute its release to a different key. Bare Control, Option, Shift and
+attribute its release to a different key (#1360). Bare Control, Option, Shift and
 Command shortcuts reject simultaneous modifiers and wait for release before
 accepting another press. Clearing the generic flag ends the press even if
 a device-side bit lingers.
