@@ -868,9 +868,17 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
             _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
             _ = owner.modifierFlagsChangedOutputsForTesting(
                 flags: [.maskShift, .maskControl], timestampMs: 1_000, changedKeyCode: 59)
-            deliver(owner.startupDebounceElapsedForTesting(), to: owner)
-            _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskControl, timestampMs: 1_150, changedKeyCode: 56)
-            if confirmed { _ = owner.holdWindowElapsedForTesting() }
+            let started = owner.startupDebounceElapsedForTesting()
+            XCTAssertEqual(started, [.startRecording(mode: .holdToTalk)])
+            deliver(started, to: owner)
+            let shiftUp = owner.modifierFlagsChangedOutputsForTesting(
+                flags: .maskControl, timestampMs: 1_150, changedKeyCode: 56)
+            XCTAssertEqual(shiftUp, [])
+            XCTAssertTrue(owner.hasProvisionalModifiedHold)
+            if confirmed {
+                XCTAssertEqual(owner.holdWindowElapsedForTesting(flags: .maskControl), [])
+                XCTAssertFalse(owner.hasProvisionalModifiedHold)
+            }
             coordinator.stopAll()
             coordinator.stopAll()
             XCTAssertEqual(discards, confirmed ? [] : [false])
