@@ -627,14 +627,14 @@ public final class HotkeyManager {
         physicalFlagsProvider = provider
     }
 
-    func startupDebounceElapsedForTesting() -> [HotkeyGestureController.Output] {
-        let outputs = gestureController.startupDebounceElapsed()
+    func startupDebounceElapsedForTesting(flags: CGEventFlags? = nil) -> [HotkeyGestureController.Output] {
+        let outputs = timerElapsed(.startup, flags: flags ?? previousModifierFlags)
         rememberRecordingState(for: outputs)
         return outputs
     }
 
-    func holdWindowElapsedForTesting() -> [HotkeyGestureController.Output] {
-        let outputs = gestureController.holdWindowElapsed()
+    func holdWindowElapsedForTesting(flags: CGEventFlags? = nil) -> [HotkeyGestureController.Output] {
+        let outputs = timerElapsed(.hold, flags: flags ?? previousModifierFlags)
         rememberRecordingState(for: outputs)
         return outputs
     }
@@ -1149,77 +1149,64 @@ public final class HotkeyManager {
             }
         }
 
-        switch activeRecordingMode {
-        case .holdToTalk:
-            // Sync resets bareTap on release, even if an earlier recovery saw interference.
-            let wasInterrupted = !bareTap && (trigger.kind == .modifier || trigger.kind == .modifierChord)
+        // A clean pending press must keep its startup timer. The tap can be
+        // disabled during warm-mic restart, with no new press edge to rearm it.
+        if activeRecordingMode == nil {
+            guard triggerPressed, gestureController.hasPendingTriggerPress else {
+                resetGestureState(flags: flags, triggerKeyPressed: triggerKeyPressed)
+                return []
+            }
+        } else {
             cancelStartupTimer()
             cancelHoldTimer()
-            syncRecoveredTriggerState(
-                flags: flags,
-                triggerKeyPressed: triggerKeyPressed,
-                triggerPressed: triggerPressed
-            )
-            if triggerPressed {
-                // Capture can start before a modified press qualifies as a hold.
-                // Keep its original deadline across repeated tap recoveries.
-                guard gestureMode == .doubleTapAndHold, gestureController.hasPendingTriggerPress,
-                    let start = preheld.pressStartedMs
+        }
+
+        let isModifierGesture = trigger.kind == .modifier || trigger.kind == .modifierChord
+        let wasInterrupted = isModifierGesture && !bareTap
+        syncRecoveredTriggerState(
+            flags: flags,
+            triggerKeyPressed: triggerKeyPressed,
+            triggerPressed: triggerPressed
+        )
+        guard activeRecordingMode != .persistent else { return [] }
+
+        let outputs: [HotkeyGestureController.Output]
+        if triggerPressed {
+            if isModifierGesture, !bareTap {
+                // Check interference before preserving startup or confirming an overdue hold.
+                outputs = interruptModifierGesture()
+            } else {
+                guard ownsHeldTake, gestureMode == .doubleTapAndHold,
+                    gestureController.hasPendingTriggerPress, let start = preheld.pressStartedMs
                 else { return [] }
                 let elapsed = timestampMs >= start ? timestampMs - start : 0
-                let outputs: [HotkeyGestureController.Output] =
+                outputs =
                     elapsed >= UInt64(tapThresholdMs)
                     ? gestureController.holdWindowElapsed()
                     : [.scheduleHoldWindow(milliseconds: tapThresholdMs - Int(elapsed))]
-                handleOutputs(outputs)
-                return outputs
             }
-
-            // A missed release has no event timestamp. Recovery time cannot
-            // qualify a provisional modified press as a completed hold.
+        } else {
+            // Recovery time cannot qualify a missed release as a completed hold.
             let invalidModifiedHold =
                 preheld.pressStartedMs != nil
                 && (gestureController.hasPendingTriggerPress || recoveredTriggerIsContaminated(flags: flags))
-            let outputs =
+            outputs =
                 wasInterrupted || invalidModifiedHold
                 ? gestureController.nonBareTriggerReleased()
                 : gestureController.triggerReleased(timestampMs: timestampMs)
             preheld.endPress()
-            handleOutputs(outputs)
-            return outputs
-
-        case .persistent:
-            cancelStartupTimer()
-            cancelHoldTimer()
-            syncRecoveredTriggerState(
-                flags: flags,
-                triggerKeyPressed: triggerKeyPressed,
-                triggerPressed: triggerPressed
-            )
-            return []
-
-        case nil:
-            // A tap-disable + recovery can land in the brief window after a fresh
-            // trigger press but before its startup timer has fired, when no
-            // recording is active yet. Hard-resetting here cancels the armed
-            // startup timer and gesture state, dropping the start the user is
-            // mid-gesture on — and because the key is still physically held, no
-            // new edge arrives to re-arm it, so "nothing happens" until they
-            // release and press again. (The Instant-Dictation warm-mic restart
-            // right after a paste is what disables the tap in the first place.)
-            // If a press is still pending and the trigger is still held, preserve
-            // the gesture across the recovery instead of resetting it.
-            if triggerPressed, gestureController.hasPendingTriggerPress {
-                syncRecoveredTriggerState(
-                    flags: flags,
-                    triggerKeyPressed: triggerKeyPressed,
-                    triggerPressed: triggerPressed
-                )
-                return []
-            }
-            resetGestureState(flags: flags, triggerKeyPressed: triggerKeyPressed)
-            return []
         }
+        handleOutputs(outputs)
+        return outputs
+    }
+
+    private func interruptModifierGesture() -> [HotkeyGestureController.Output] {
+        targetModifierGestureIsActive = false
+        modifierChordGestureIsActive = false
+        modifierChordBlockedUntilRelease = modifierChordRequiredWasPressed
+        bareTap = false
+        preheld.endPress()
+        return gestureController.interrupted()
     }
 
     private func resetGestureState(flags: CGEventFlags? = nil, triggerKeyPressed: Bool) {
@@ -1542,11 +1529,44 @@ public final class HotkeyManager {
         }
     }
 
+    private enum GestureTimer {
+        case startup, hold
+    }
+
+    private func timerElapsed(_ timer: GestureTimer, flags suppliedFlags: CGEventFlags? = nil)
+        -> [HotkeyGestureController.Output]
+    {
+        // A modified press can lose its release while the tap is disabled.
+        // Validate the snapshot without consuming events still queued for delivery.
+        if preheld.pressStartedMs != nil, gestureController.hasPendingTriggerPress, let mask = targetMask {
+            let flags = suppliedFlags ?? physicalFlagsProvider()
+            // An opposite-side peer can coexist with the trigger but cannot replace it.
+            if let code = trigger.modifierKeyCode,
+                ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: flags, keyCode: code),
+                !ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: code)
+            {
+                return interruptModifierGesture()
+            }
+            var snapshot = preheld
+            let newSides = snapshot.observe(
+                from: previousModifierFlags, to: flags, changedKeyCode: nil,
+                timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
+            )
+            guard flags.contains(mask), newSides.isEmpty,
+                !recoveredTriggerIsContaminated(flags: flags)
+            else { return interruptModifierGesture() }
+        }
+        switch timer {
+        case .startup: return gestureController.startupDebounceElapsed()
+        case .hold: return gestureController.holdWindowElapsed()
+        }
+    }
+
     private func scheduleStartupTimer(after milliseconds: Int) {
         startupTimer?.cancel()
         let timer = DispatchWorkItem { [weak self] in
-            let outputs = self?.gestureController.startupDebounceElapsed() ?? []
-            self?.handleOutputs(outputs)
+            guard let self else { return }
+            self.handleOutputs(self.timerElapsed(.startup))
         }
         startupTimer = timer
         DispatchQueue.main.asyncAfter(
@@ -1558,8 +1578,8 @@ public final class HotkeyManager {
     private func scheduleHoldTimer(after milliseconds: Int) {
         holdTimer?.cancel()
         let timer = DispatchWorkItem { [weak self] in
-            let outputs = self?.gestureController.holdWindowElapsed() ?? []
-            self?.handleOutputs(outputs)
+            guard let self else { return }
+            self.handleOutputs(self.timerElapsed(.hold))
         }
         holdTimer = timer
         DispatchQueue.main.asyncAfter(

@@ -190,6 +190,9 @@ an isolated press. Passive Fn keeps its existing admission rules.
 If the event tap misses the release, a later snapshot cannot establish how
 long the trigger was held. Discard a provisional modified press in this case.
 A confirmed hold still respects interference seen in any recovery snapshot.
+Recovery interrupts pending or active holds as soon as it sees interference.
+Since the timers can fire before recovery, they also check the current modifier
+flags before starting or confirming a hold with pre-held modifiers.
 
 See the [dictation shortcut contract](../contracts/dictation-shortcuts.md#bare-modifier-presses)
 for side detection, recovery and peer handling.

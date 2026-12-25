@@ -96,8 +96,13 @@ and that one shortcut's use never silently ends another's take.
 - These pre-held modifiers may stay down or be released. Pressing one again,
   adding a side or pressing another key interrupts the gesture unless the
   held-take peer rules below apply. Recovery preserves ongoing exemptions
-  without granting new ones to an active press. While the trigger is down,
-  recovery keeps the original hold deadline.
+  without granting new ones to an active press. If the trigger is still
+  held, recovery keeps the original deadline only for a clean press.
+- Recovery interrupts a modifier or modifier-only chord as soon as it
+  detects interference. It cancels pending timers, silently discards a
+  provisional take or cancels a confirmed hold. A later release does
+  not repeat the action. Before starting or confirming a modified hold,
+  the timers also check for a missed release or a new unclaimed modifier.
 - If recovery finds the trigger up, a modified hold can finish normally
   only if it was already confirmed and no recovery snapshot showed
   interference. Cancel an interrupted hold even if the extra modifier
@@ -241,6 +246,9 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
 - `GlobalShortcutManagerTests` covers immediate actions in
   `testBareModifierIgnoresChordUntilReleasedAndAcceptsNextPress` and
   `testStaleSideBitOnHyperReleaseDoesNotSwallowNextPress`.
+- `HotkeyManagerTests` checks recovery before startup in
+  `testRecoveryInterruptsPendingPressBeforeCaptureUnlessCompanionWasInherited`
+  and timer ordering in `testModifiedPressTimersCheckForMissedReleaseBeforeRecovery`.
 
 The coordinator tests deliver every physical event to all managers with combined
 flags, in both delivery orders, for each owner trigger kind, and assert no
