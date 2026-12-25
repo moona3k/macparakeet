@@ -189,6 +189,9 @@ struct PreheldModifiers {
         .maskControl, .maskAlternate, .maskShift, .maskCommand, .maskSecondaryFn,
     ]
     private var downSince: [UInt64: UInt64] = [:]
+    // Keep the original set so a delayed key-up remains harmless even
+    // after a timer snapshot has already revoked the exemption.
+    private(set) var inherited: CGEventFlags = []
     private(set) var allowed: CGEventFlags = []
     private(set) var pressStartedMs: UInt64?
 
@@ -239,12 +242,14 @@ struct PreheldModifiers {
                 timestampMs - start >= Self.minimumAgeMs
             else { return false }
         }
+        inherited = companions
         allowed = companions
         pressStartedMs = timestampMs
         return true
     }
 
     mutating func endPress() {
+        inherited = []
         allowed = []
         pressStartedMs = nil
     }

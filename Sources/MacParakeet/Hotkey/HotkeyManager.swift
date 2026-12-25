@@ -304,7 +304,6 @@ public final class HotkeyManager {
     ) -> [HotkeyGestureController.Output] {
         guard let mask = targetMask else { return [] }
         let canHold = trigger != .fn && (gestureMode == .holdOnly || gestureMode == .doubleTapAndHold)
-        let previouslyAllowed = preheld.allowed
         var newSides: CGEventFlags = []
         if canHold {
             newSides = preheld.observe(
@@ -396,7 +395,7 @@ public final class HotkeyManager {
                     changedKeyCode: changedKeyCode
                 ).subtracting([targetKeyCode]).filter { code in
                     guard let mask = ModifierKeyMatcher.mask(for: HotkeyTrigger.modifierName(forKeyCode: code)),
-                        previouslyAllowed.contains(mask)
+                        preheld.inherited.contains(mask)
                     else { return true }
                     // A release of an inherited modifier is harmless. A new
                     // side or a re-press has already revoked the exemption.
@@ -963,6 +962,10 @@ public final class HotkeyManager {
     /// interrupted by any other input.
     private var ownsHeldTake: Bool { activeRecordingMode == .holdToTalk }
 
+    var hasProvisionalModifiedHold: Bool {
+        ownsHeldTake && preheld.pressStartedMs != nil && gestureController.hasPendingTriggerPress
+    }
+
     /// Tracked modifier bits in `flags` held only for peer shortcuts.
     private func peerModifierFlags(in flags: CGEventFlags, excluding own: CGEventFlags) -> CGEventFlags {
         ownsHeldTake ? peerInput.claimedModifierFlags(in: flags, excluding: own) : []
@@ -1044,9 +1047,7 @@ public final class HotkeyManager {
         guard stopTailTimer == nil else { return }
         // Capture startup confirms our provisional recording. Promoting it
         // to a full hold here would turn a quick modified tap into Cancel.
-        if mode == .holdToTalk, ownsHeldTake, preheld.pressStartedMs != nil,
-            gestureController.hasPendingTriggerPress
-        {
+        if mode == .holdToTalk, hasProvisionalModifiedHold {
             return
         }
         if let resumeMode = Self.resumeMode(mode, for: gestureMode) {
@@ -1551,8 +1552,7 @@ public final class HotkeyManager {
                     return interruptModifierGesture()
                 }
                 if preheld.pressStartedMs != nil {
-                    var snapshot = preheld
-                    let newSides = snapshot.observe(
+                    let newSides = preheld.observe(
                         from: previousModifierFlags, to: flags, changedKeyCode: nil,
                         timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
                     )
@@ -1583,10 +1583,7 @@ public final class HotkeyManager {
             self.handleOutputs(self.timerElapsed(.startup))
         }
         startupTimer = timer
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + .milliseconds(milliseconds),
-            execute: timer
-        )
+        scheduleGestureTimer(timer, after: milliseconds)
     }
 
     private func scheduleHoldTimer(after milliseconds: Int) {
@@ -1596,10 +1593,21 @@ public final class HotkeyManager {
             self.handleOutputs(self.timerElapsed(.hold))
         }
         holdTimer = timer
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + .milliseconds(milliseconds),
-            execute: timer
-        )
+        scheduleGestureTimer(timer, after: milliseconds)
+    }
+
+    private func scheduleGestureTimer(_ timer: DispatchWorkItem, after milliseconds: Int) {
+        let due = DispatchTime.now() + .milliseconds(milliseconds)
+        guard trigger.kind == .modifierChord || (trigger.kind == .modifier && trigger != .fn) else {
+            DispatchQueue.main.asyncAfter(deadline: due, execute: timer)
+            return
+        }
+        // A delayed deadline can run ahead of a timestamped release already
+        // queued by the tap. Let that event cancel the work before sampling.
+        let deadline = DispatchWorkItem {
+            DispatchQueue.main.async(execute: timer)
+        }
+        DispatchQueue.main.asyncAfter(deadline: due, execute: deadline)
     }
 
     private func cancelStopTailTimer() {

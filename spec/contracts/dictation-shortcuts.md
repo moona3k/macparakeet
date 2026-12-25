@@ -108,6 +108,13 @@ and that one shortcut's use never silently ends another's take.
   the combined-session key state for the configured side can confirm it.
   A modifier-only chord must still match in full, with the held-take peer
   exemptions below. Passive Fn uses its own admission rules.
+- A timer that sees a companion released revokes its exemption for the
+  rest of that press. A delayed release event remains harmless. A later
+  press needs its own peer exemption.
+- Timer checks run behind input already queued on the main thread, so a
+  delivered release can use its event timestamp. If both release and
+  re-press are entirely missed between observations, identical snapshots
+  cannot distinguish them from one continuous hold.
 - If recovery finds the trigger up, a modified hold can finish normally
   only if it was already confirmed and no recovery snapshot showed
   interference. Cancel an interrupted hold even if the extra modifier
@@ -123,6 +130,10 @@ and that one shortcut's use never silently ends another's take.
   can interrupt it even without device-side bits, subject to the peer rules below.
 
 ### Ownership, Escape, and discard
+
+- Replacing or suspending listeners silently discards a provisional hold
+  with pre-held modifiers. A replacement cannot confirm the old press
+  from the recording mode alone.
 
 - A hold-to-talk recording can only resume its owning shortcut after mode sync
   or listener refresh; another trigger's release must not stop it. Ordinary
@@ -258,6 +269,9 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   `testGenericOnlyModifierTimerRequiresIndependentEvidenceOfTheConfiguredSide`
   and `testModifierChordTimersRequireTheWholeChordAndRespectHeldPeers` cover
   the timer snapshots.
+- `testModifiedHoldTimerRemembersCompanionReleaseEvenIfBothEventsWereMissed`
+  checks the lifetime of a companion exemption. The coordinator covers
+  listener replacement in `testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds`.
 
 The coordinator tests deliver every physical event to all managers with combined
 flags, in both delivery orders, for each owner trigger kind, and assert no

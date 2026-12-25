@@ -16,6 +16,7 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
     private func makeCoordinator(
         settingsViewModel: SettingsViewModel,
         onStartDictation: @escaping (FnKeyStateMachine.RecordingMode, Bool?) -> Bool = { _, _ in true },
+        onDiscardRecording: @escaping (Bool) -> Void = { _ in },
         onAnyHotkeyEnabled: @escaping () -> Void = {},
         onHotkeyUnavailable: @escaping () -> Void = {},
         onHotkeyConflict: @escaping (HotkeyTrigger, [HotkeyTrigger]) -> Void
@@ -25,7 +26,7 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
             onStartDictation: onStartDictation,
             onStopDictation: {},
             onCancelDictation: {},
-            onDiscardRecording: { _ in },
+            onDiscardRecording: onDiscardRecording,
             onReadyForSecondTap: {},
             onEscapeWhileIdle: {},
             onToggleMeetingRecording: {},
@@ -854,6 +855,26 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
         let started = manager.startupDebounceElapsedForTesting()
         XCTAssertEqual(started, [.startRecording(mode: .holdToTalk)])
         deliver(started, to: manager)
+    }
+
+    func testRemovingListenersDiscardsOnlyUnconfirmedModifiedHolds() {
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(handsFree: .control, pushToTalk: .control)
+        for confirmed in [false, true] {
+            var discards: [Bool] = []
+            let coordinator = makeCoordinator(
+                settingsViewModel: makeViewModel(), onDiscardRecording: { discards.append($0) },
+                onHotkeyConflict: { _, _ in })
+            let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+            _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+            _ = owner.modifierFlagsChangedOutputsForTesting(
+                flags: [.maskShift, .maskControl], timestampMs: 1_000, changedKeyCode: 59)
+            deliver(owner.startupDebounceElapsedForTesting(), to: owner)
+            _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskControl, timestampMs: 1_150, changedKeyCode: 56)
+            if confirmed { _ = owner.holdWindowElapsedForTesting() }
+            coordinator.stopAll()
+            coordinator.stopAll()
+            XCTAssertEqual(discards, confirmed ? [] : [false])
+        }
     }
 
     func testDiscardedProvisionalTakeLeavesTheOtherShortcutAbleToStart() {

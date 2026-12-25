@@ -297,6 +297,7 @@ final class AppHotkeyCoordinator {
     }
 
     func setupDictationHotkeys() {
+        if !dictationHotkeyEntries.isEmpty { stopDictationHotkeys() }
         let plan = Self.dictationHotkeyPlan(
             handsFree: settingsViewModel.hotkeyTrigger,
             pushToTalk: settingsViewModel.pushToTalkHotkeyTrigger,
@@ -350,9 +351,16 @@ final class AppHotkeyCoordinator {
     }
 
     private func stopDictationHotkeys() {
+        // A replacement listener cannot prove how long the old press lasted.
+        // Discard before setup reads the flow mode and tries to resume it.
+        let discard = dictationHotkeyEntries.contains { $0.manager.hasProvisionalModifiedHold }
         dictationHotkeyEntries.forEach { $0.manager.stop() }
         dictationHotkeyEntries = []
         onDictationHotkeyManagersChanged([])
+        if discard {
+            activeDictationHotkey = nil
+            onDiscardRecording(false)
+        }
     }
 
     private func startDictationHotkey(

@@ -2797,6 +2797,35 @@ final class HotkeyManagerTests: XCTestCase {
         }
     }
 
+    func testModifiedHoldTimerRemembersCompanionReleaseEvenIfBothEventsWereMissed() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        let shift = sideSpecificFlags(CGEventFlags.maskShift.rawValue, leftShiftMask)
+        let both: CGEventFlags = [control, shift]
+        for trigger in [HotkeyTrigger.control, left] {
+            for (startup, hold) in [(both, both), (control, control), (control, both)] {
+                let manager = makeManager(trigger: trigger)
+                _ = manager.modifierFlagsChangedOutputsForTesting(flags: shift, timestampMs: 1_000, changedKeyCode: 56)
+                _ = manager.modifierFlagsChangedOutputsForTesting(flags: both, timestampMs: 1_100, changedKeyCode: 59)
+                XCTAssertEqual(
+                    manager.startupDebounceElapsedForTesting(flags: startup), [.startRecording(mode: .holdToTalk)])
+                let confirmation = manager.holdWindowElapsedForTesting(flags: hold)
+                if startup != hold {
+                    XCTAssertTrue(confirmation.contains(.discardRecording(showReadyPill: false)))
+                } else {
+                    XCTAssertEqual(confirmation, [])
+                    // A queued Shift-up may still arrive after the timer observed it.
+                    XCTAssertEqual(
+                        manager.modifierFlagsChangedOutputsForTesting(
+                            flags: control, timestampMs: 1_550, changedKeyCode: 56), [])
+                    let release = manager.modifierFlagsChangedOutputsForTesting(
+                        flags: [], timestampMs: 1_600, changedKeyCode: 59)
+                    XCTAssertTrue(release.contains(.stopRecording))
+                }
+            }
+        }
+    }
+
     func testModifiedHoldRecoveryKeepsOriginalDeadline() {
         let flags: CGEventFlags = [.maskControl, .maskShift]
         for recoveryMs: UInt64 in [1_250, 1_500] {
