@@ -105,6 +105,8 @@ and that one shortcut's use never silently ends another's take.
   Shift, Command and modifier-only chords. A side-specific single modifier
   requires its generic flag and its side bit. When both side bits are absent,
   the combined-session key state for the configured side can confirm it.
+  Recovery uses the same evidence to track the next release, including
+  when a replacement listener resumes a confirmed hold.
   A modifier-only chord must still match in full, with the held-take peer
   exemptions below. Passive Fn uses its own admission rules.
 - A timer that sees a companion released revokes its exemption for the
@@ -124,12 +126,17 @@ and that one shortcut's use never silently ends another's take.
   the old deadline. Before starting or confirming capture, the timers check
   that the tap is enabled and main has processed every interruption.
   Release and press again to start a new take.
-- Only a shared `doubleTapAndHold` press with pre-held modifiers and
-  provisional audio can enter the 100 ms release window. If monitoring is
-  continuous and the hold timer sees the trigger flag clear without
-  interference, wait once for the matching release event. Its timestamp
-  determines whether the original hold threshold was met. A timeout,
-  a re-press or a gap discards the provisional audio.
+- A single Control, Option, Shift or Command shortcut shared by both roles
+  (`doubleTapAndHold`) can enter the 100 ms release window with provisional
+  audio, with or without pre-held modifiers. If monitoring is continuous
+  and the hold timer sees the trigger flag clear without interference,
+  wait once for the matching release. An inherited companion's delayed
+  release neither ends nor extends the wait. A timeout, a re-press,
+  interference or a gap discards the provisional audio.
+- The trigger release timestamp determines whether the original hold
+  threshold was met, even if a timer already saw a later press. A short
+  bare press can still count toward a double tap. A short modified press
+  discards audio silently and cannot arm a double tap.
 - A dedicated push-to-talk shortcut (`holdOnly`) keeps its pending start
   across a gap if the trigger remains down and recovery finds no interference.
   Capture starts as an active hold and skips the release window. Having
@@ -294,6 +301,11 @@ Focused suites: `HotkeyManagerTests`, `GlobalShortcutManagerTests`,
   deadline. `testModifiedHoldDeadlineCannotBeatAQueuedTapInterruption` and
   `testModifiedHoldWaitsForTimestampedReleaseInFlightAtDeadline` exercise
   callback ordering. `BackgroundEventTapTests` verifies interruption counting.
+- `testDelayedCompanionReleaseKeepsOriginalReleaseWindow`,
+  `testBareModifierHoldWaitsForReleaseInFlight` and
+  `testDelayedShortModifierReleaseOverridesTimerConfirmationBeforeRepress`
+  cover delayed releases. `testReplacementListenerTracksGenericOnlyFlagsWhenSessionConfirmsConfiguredSide`
+  covers the session key fallback on listener replacement.
 - `testModifiedHoldTimerRemembersCompanionReleaseEvenIfBothEventsWereMissed`
   and `testHoldTimerTracksInheritedShiftSeparatelyFromItsOppositePeer` check
   the lifetime of a companion exemption. The coordinator covers listener

@@ -321,10 +321,14 @@ public final class HotkeyManager {
         )
 
         if preheld.awaitingReleaseEvent {
-            // Only the original trigger's key-up can supply the missing timestamp.
-            guard !flags.contains(mask), let changedKeyCode,
-                modifierEventIdentifiesTrigger(flags: flags, changedKeyCode: changedKeyCode),
+            // A companion key-up may have been queued just before the trigger
+            // key-up. It cannot supply the timestamp or extend the deadline.
+            guard let changedKeyCode, newSides.isEmpty,
                 !recoveredTriggerIsContaminated(flags: flags)
+            else { return interruptModifierGesture() }
+            if targetModifierWasPressed, releasedCompanion(changedKeyCode, in: flags) { return [] }
+            guard !flags.contains(mask),
+                modifierEventIdentifiesTrigger(flags: flags, changedKeyCode: changedKeyCode)
             else { return interruptModifierGesture() }
         }
 
@@ -481,16 +485,18 @@ public final class HotkeyManager {
         return HotkeyTrigger.modifierName(forKeyCode: changedKeyCode) == trigger.modifierName
     }
 
+    private func releasedCompanion(_ code: UInt16, in flags: CGEventFlags) -> Bool {
+        guard let mask = ModifierKeyMatcher.mask(for: HotkeyTrigger.modifierName(forKeyCode: code)),
+            preheld.inherited.contains(mask), previousModifierFlags.contains(mask)
+        else { return false }
+        if !flags.contains(mask) { return true }
+        return ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: previousModifierFlags, keyCode: code)
+            && !ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: flags, keyCode: code)
+    }
+
     private func releaseModifier(timestampMs: UInt64) -> [HotkeyGestureController.Output] {
-        // Keep the normal provisional capture. A short modified press must
-        // discard it silently instead of opening the double-tap window.
-        if gestureMode == .doubleTapAndHold, gestureController.hasPendingTriggerPress,
-            let start = preheld.pressStartedMs,
-            timestampMs < start || timestampMs - start < UInt64(tapThresholdMs)
-        {
-            return gestureController.nonBareTriggerReleased()
-        }
-        return gestureController.triggerReleased(timestampMs: timestampMs)
+        if trigger == .fn { return gestureController.triggerReleased(timestampMs: timestampMs) }
+        return gestureController.modifierReleased(timestampMs: timestampMs, modifiedSince: preheld.pressStartedMs)
     }
 
     private func modifierKeyDownOutputs(
@@ -977,8 +983,9 @@ public final class HotkeyManager {
     /// interrupted by any other input.
     private var ownsHeldTake: Bool { activeRecordingMode == .holdToTalk }
 
-    var hasProvisionalModifiedHold: Bool {
-        ownsHeldTake && preheld.pressStartedMs != nil && gestureController.hasPendingTriggerPress
+    var hasProvisionalHoldRequiringContinuity: Bool {
+        ownsHeldTake && gestureController.hasPendingTriggerPress
+            && (preheld.pressStartedMs != nil || preheld.awaitingReleaseEvent)
     }
 
     var confirmedModifiersForRefresh: PreheldModifiers? {
@@ -1070,9 +1077,8 @@ public final class HotkeyManager {
         // ending; resuming it would ignore a re-press until the tail stops
         // capture under the held trigger.
         guard stopTailTimer == nil else { return }
-        // Capture startup confirms our provisional recording. Promoting it
-        // to a full hold here would turn a quick modified tap into Cancel.
-        if mode == .holdToTalk, hasProvisionalModifiedHold {
+        // A mode sync cannot confirm a modified press or resolve a release in flight.
+        if mode == .holdToTalk, hasProvisionalHoldRequiringContinuity {
             return
         }
         if let resumeMode = Self.resumeMode(mode, for: gestureMode) {
@@ -1206,17 +1212,19 @@ public final class HotkeyManager {
             // A release and re-press during downtime looks exactly like a
             // continuous hold. Never carry the old deadline across that gap.
             let lostContinuity =
-                gestureMode == .doubleTapAndHold && preheld.pressStartedMs != nil
-                && gestureController.hasPendingTriggerPress
+                preheld.awaitingReleaseEvent
+                || (gestureMode == .doubleTapAndHold && preheld.pressStartedMs != nil
+                    && gestureController.hasPendingTriggerPress)
             guard isModifierGesture, !bareTap || lostContinuity else { return [] }
             outputs = interruptModifierGesture()
         } else {
             // Recovery time cannot qualify a missed release as a completed hold.
-            let invalidModifiedHold =
-                preheld.pressStartedMs != nil
-                && (gestureController.hasPendingTriggerPress || recoveredTriggerIsContaminated(flags: flags))
+            let invalidHold =
+                preheld.awaitingReleaseEvent
+                || (preheld.pressStartedMs != nil
+                    && (gestureController.hasPendingTriggerPress || recoveredTriggerIsContaminated(flags: flags)))
             outputs =
-                wasInterrupted || invalidModifiedHold
+                wasInterrupted || invalidHold
                 ? gestureController.nonBareTriggerReleased()
                 : gestureController.triggerReleased(timestampMs: timestampMs)
             preheld.endPress()
@@ -1265,10 +1273,13 @@ public final class HotkeyManager {
         case .modifier:
             if let targetKeyCode = trigger.modifierKeyCode {
                 guard let mask = targetMask, currentFlags.contains(mask) else { return false }
-                return ModifierKeyMatcher.sideSpecificModifierIsPressed(
-                    flags: currentFlags,
-                    keyCode: targetKeyCode
-                )
+                if ModifierKeyMatcher.sideSpecificModifierIsPressed(flags: currentFlags, keyCode: targetKeyCode) {
+                    return true
+                }
+                // Some remappers omit both side bits. Use the same independent
+                // key evidence for a timer and a replacement listener.
+                return !ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: currentFlags, keyCode: targetKeyCode)
+                    && sessionKeyStateProvider(targetKeyCode)
             }
             return ModifierKeyMatcher.modifierIsPressed(trigger: trigger, flags: currentFlags)
         case .keyCode:
@@ -1293,7 +1304,7 @@ public final class HotkeyManager {
     ) {
         triggerKeyIsPressed = triggerKeyPressed
         chordKeyDownSettled = triggerKeyPressed
-        let newSides = syncModifierPressedState(flags: flags)
+        let newSides = syncModifierPressedState(flags: flags, triggerPressed: triggerPressed)
         syncModifierChordPressedState(flags: flags)
 
         switch trigger.kind {
@@ -1414,7 +1425,7 @@ public final class HotkeyManager {
     }
 
     @discardableResult
-    private func syncModifierPressedState(flags: CGEventFlags? = nil) -> CGEventFlags {
+    private func syncModifierPressedState(flags: CGEventFlags? = nil, triggerPressed: Bool = false) -> CGEventFlags {
         guard let mask = targetMask else { return [] }
 
         let currentFlags = flags ?? physicalFlagsProvider()
@@ -1422,10 +1433,12 @@ public final class HotkeyManager {
             currentFlags, changedKeyCode: nil,
             timestampMs: Self.currentTimestampMs(), heldPeers: ownsHeldTake ? peerInput : .none
         )
-        targetModifierWasPressed = ModifierKeyMatcher.tracksModifierPress(
-            flags: currentFlags, mask: mask, keyCode: trigger.modifierKeyCode,
-            changedKeyCode: nil, previouslyPressed: false
-        )
+        targetModifierWasPressed =
+            triggerPressed
+            || ModifierKeyMatcher.tracksModifierPress(
+                flags: currentFlags, mask: mask, keyCode: trigger.modifierKeyCode,
+                changedKeyCode: nil, previouslyPressed: false
+            )
         previousModifierFlags = currentFlags
 
         if !targetModifierWasPressed {
@@ -1571,12 +1584,14 @@ public final class HotkeyManager {
                 }
             } else if trigger.kind == .modifier, trigger != .fn {
                 let flags = suppliedFlags ?? physicalFlagsProvider()
-                if preheld.pressStartedMs != nil, gestureMode == .doubleTapAndHold {
+                if gestureMode == .doubleTapAndHold, let mask = targetMask,
+                    preheld.pressStartedMs != nil || preheld.awaitingReleaseEvent || !flags.contains(mask)
+                {
                     let continuous =
                         continuousDelivery
                         ?? backgroundTap?.hasContinuousDelivery(afterProcessing: processedInterruptions) ?? true
                     guard continuous, !preheld.awaitingReleaseEvent else { return interruptModifierGesture() }
-                    if timer == .hold, hasProvisionalModifiedHold, let mask = targetMask,
+                    if timer == .hold, ownsHeldTake,
                         !flags.contains(mask), !recoveredTriggerIsContaminated(flags: flags)
                     {
                         // The session can show key-up before its event reaches the relay.
@@ -1586,7 +1601,9 @@ public final class HotkeyManager {
                         return [.scheduleHoldWindow(milliseconds: 100)]
                     }
                 }
-                guard modifierStillHeldForTimer(in: flags), !recoveredTriggerIsContaminated(flags: flags) else {
+                guard currentPhysicalTriggerIsPressed(flags: flags, triggerKeyPressed: false),
+                    !recoveredTriggerIsContaminated(flags: flags)
+                else {
                     return interruptModifierGesture()
                 }
                 if preheld.pressStartedMs != nil {
@@ -1602,16 +1619,6 @@ public final class HotkeyManager {
         case .startup: return gestureController.startupDebounceElapsed()
         case .hold: return gestureController.holdWindowElapsed()
         }
-    }
-
-    private func modifierStillHeldForTimer(in flags: CGEventFlags) -> Bool {
-        if currentPhysicalTriggerIsPressed(flags: flags, triggerKeyPressed: false) { return true }
-        // A remapper may omit both side bits. The generic flag alone is
-        // insufficient, so verify the configured key in the same session.
-        guard let code = trigger.modifierKeyCode, let mask = targetMask, flags.contains(mask),
-            !ModifierKeyMatcher.oppositeSideModifierIsPressed(flags: flags, keyCode: code)
-        else { return false }
-        return sessionKeyStateProvider(code)
     }
 
     private func scheduleStartupTimer(after milliseconds: Int) {

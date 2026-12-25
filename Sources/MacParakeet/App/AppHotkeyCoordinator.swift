@@ -357,7 +357,7 @@ final class AppHotkeyCoordinator {
     private func stopDictationHotkeys() {
         // A replacement listener cannot prove how long the old press lasted.
         // Discard before setup reads the flow mode and tries to resume it.
-        let discard = dictationHotkeyEntries.contains { $0.manager.hasProvisionalModifiedHold }
+        let discard = dictationHotkeyEntries.contains { $0.manager.hasProvisionalHoldRequiringContinuity }
         if let owner = activeDictationHotkey,
             let entry = dictationHotkeyEntries.first(where: { $0.spec.trigger == owner.trigger })
         {

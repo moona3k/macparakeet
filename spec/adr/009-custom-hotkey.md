@@ -199,12 +199,18 @@ side is down. When side bits are absent, check that key in the combined session.
 A clean recovery preserves the original deadline for an unmodified press.
 Before re-enabling a disabled tap, count the interruption. The timers for a
 modified shared press reject a disabled tap or an interruption that the main
-queue has yet to process. Only a shared `doubleTapAndHold` press with
-pre-held modifiers and provisional audio can wait for a delayed release.
-If the tap is healthy and the hold timer sees the trigger up without
-interference, allow 100 ms for the matching release timestamp to arrive.
-Discard provisional audio on timeout. A dedicated `holdOnly` shortcut
-starts an active hold directly and skips this wait.
+queue has yet to process. For a shared single modifier with provisional
+audio, the timer may see the trigger up before its release is delivered.
+Allow one 100 ms wait for the matching release on a healthy tap, whether
+or not other modifiers were held beforehand. A delayed companion release
+does not consume or extend this window. Discard provisional audio on
+timeout. Dedicated `holdOnly` shortcuts skip this wait.
+
+A timer can also see a second press before the first release arrives.
+Use the duration of the original press when its release is delivered,
+even after timer confirmation. Short modified presses discard silently.
+Short bare presses retain their double-tap behavior. A replacement listener
+uses the same side evidence as the timer to recognize an ongoing hold.
 
 Process queued releases before sampling the keyboard. An observed companion
 release ends its exemption, even when only a timer saw it and a peer still

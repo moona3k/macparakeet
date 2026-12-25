@@ -874,10 +874,10 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
             let shiftUp = owner.modifierFlagsChangedOutputsForTesting(
                 flags: .maskControl, timestampMs: 1_150, changedKeyCode: 56)
             XCTAssertEqual(shiftUp, [])
-            XCTAssertTrue(owner.hasProvisionalModifiedHold)
+            XCTAssertTrue(owner.hasProvisionalHoldRequiringContinuity)
             if confirmed {
                 XCTAssertEqual(owner.holdWindowElapsedForTesting(flags: .maskControl), [])
-                XCTAssertFalse(owner.hasProvisionalModifiedHold)
+                XCTAssertFalse(owner.hasProvisionalHoldRequiringContinuity)
             }
             coordinator.stopAll()
             coordinator.stopAll()
@@ -915,6 +915,30 @@ final class AppHotkeyCoordinatorTests: XCTestCase {
                 XCTAssertTrue(release.contains(.stopRecording))
             }
         }
+    }
+
+    func testReplacementListenerTracksGenericOnlyFlagsWhenSessionConfirmsConfiguredSide() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let plan = AppHotkeyCoordinator.dictationHotkeyPlan(handsFree: left, pushToTalk: left)
+        let coordinator = makeCoordinator(settingsViewModel: makeViewModel(), onHotkeyConflict: { _, _ in })
+        let owner = installDictationManagers(in: coordinator, plan: plan)[0]
+        owner.setPhysicalKeyStateProviderForTesting { $0 == 59 }
+        _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 800, changedKeyCode: 56)
+        _ = owner.modifierFlagsChangedOutputsForTesting(
+            flags: [.maskShift, .maskControl], timestampMs: 1_000, changedKeyCode: 59)
+        let started = owner.startupDebounceElapsedForTesting()
+        XCTAssertEqual(started, [.startRecording(mode: .holdToTalk)])
+        deliver(started, to: owner)
+        _ = owner.modifierFlagsChangedOutputsForTesting(flags: .maskControl, timestampMs: 1_200, changedKeyCode: 56)
+        XCTAssertEqual(owner.holdWindowElapsedForTesting(), [])
+        coordinator.stopAll()
+        let replacement = coordinator.makeDictationHotkeyManager(
+            spec: plan.specs[0], in: plan, resumeMode: .holdToTalk)
+        replacement.setPhysicalKeyStateProviderForTesting { $0 == 59 }
+        XCTAssertEqual(replacement.recoverFromDisabledTapForTesting(flags: .maskControl, timestampMs: 1_500), [])
+        let release = replacement.modifierFlagsChangedOutputsForTesting(
+            flags: [], timestampMs: 1_600, changedKeyCode: 59)
+        XCTAssertEqual(release, [.cancelStartupDebounce, .cancelHoldWindow, .stopRecording])
     }
 
     func testDiscardedProvisionalTakeLeavesTheOtherShortcutAbleToStart() {

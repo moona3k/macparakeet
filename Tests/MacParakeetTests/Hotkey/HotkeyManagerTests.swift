@@ -2645,19 +2645,77 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertTrue(change(.maskControl, 59, 1_400).contains(.scheduleStartupDebounce(milliseconds: 100)))
     }
 
-    func testConfirmedModifiedHoldStopsWhenReleaseTimestampPrecedesTimer() {
-        let manager = makeManager(trigger: .control)
-        _ = manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_000, changedKeyCode: 56)
-        _ = manager.modifierFlagsChangedOutputsForTesting(
-            flags: [.maskControl, .maskShift], timestampMs: 1_100, changedKeyCode: 59)
-        XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
-        manager.syncRecordingMode(.holdToTalk)
-        XCTAssertEqual(manager.holdWindowElapsedForTesting(), [])
-        // The timer ran before the already queued key-up was processed.
-        XCTAssertEqual(
-            manager.modifierFlagsChangedOutputsForTesting(flags: .maskShift, timestampMs: 1_499, changedKeyCode: 59),
-            [.cancelStartupDebounce, .cancelHoldWindow, .stopRecording]
-        )
+    func testDelayedShortModifierReleaseOverridesTimerConfirmationBeforeRepress() {
+        for modified in [false, true] {
+            let manager = makeManager(trigger: .control)
+            let companion: CGEventFlags = modified ? .maskShift : []
+            let held: CGEventFlags = [companion, .maskControl]
+            func change(_ flags: CGEventFlags, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: 59)
+            }
+            if modified {
+                _ = manager.modifierFlagsChangedOutputsForTesting(
+                    flags: companion, timestampMs: 1_000, changedKeyCode: 56)
+            }
+            _ = change(held, 1_100)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            manager.syncRecordingMode(.holdToTalk)
+            // The snapshot sees the second press before the first release reaches main.
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(flags: held), [])
+            XCTAssertEqual(
+                change(companion, 1_499),
+                [.cancelStartupDebounce, .cancelHoldWindow, .discardRecording(showReadyPill: !modified)])
+            let next = change(held, 1_510)
+            if modified {
+                XCTAssertTrue(next.contains(.scheduleStartupDebounce(milliseconds: 100)))
+            } else {
+                XCTAssertEqual(next, [.startRecording(mode: .persistent)])
+            }
+        }
+    }
+
+    func testDelayedCompanionReleaseKeepsOriginalReleaseWindow() {
+        let left = HotkeyTrigger(kind: .modifier, modifierName: "control", keyCode: nil, modifierKeyCode: 59)
+        let control = sideSpecificFlags(CGEventFlags.maskControl.rawValue, UInt64(NX_DEVICELCTLKEYMASK))
+        for trigger in [HotkeyTrigger.control, left] {
+            for repressed in [false, true] {
+                let manager = makeManager(trigger: trigger)
+                func change(_ flags: CGEventFlags, _ code: UInt16, _ time: UInt64) -> [HotkeyGestureController.Output] {
+                    manager.modifierFlagsChangedOutputsForTesting(flags: flags, timestampMs: time, changedKeyCode: code)
+                }
+                _ = change(.maskShift, 56, 1_000)
+                _ = change([control, .maskShift], 59, 1_100)
+                XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+                XCTAssertEqual(manager.holdWindowElapsedForTesting(flags: []), [.scheduleHoldWindow(milliseconds: 100)])
+                XCTAssertEqual(change(control, 56, 1_540), [])
+                if repressed {
+                    let again = change([control, .maskShift], 56, 1_545)
+                    XCTAssertTrue(again.contains(.discardRecording(showReadyPill: false)))
+                    XCTAssertEqual(change([], 59, 1_550), [])
+                } else {
+                    XCTAssertEqual(change([], 59, 1_550), [.cancelStartupDebounce, .cancelHoldWindow, .stopRecording])
+                }
+            }
+        }
+    }
+
+    func testBareModifierHoldWaitsForReleaseInFlight() {
+        for interrupted in [false, true] {
+            let manager = makeManager(trigger: .control)
+            _ = manager.modifierFlagsChangedOutputsForTesting(
+                flags: .maskControl, timestampMs: 1_100, changedKeyCode: 59)
+            XCTAssertEqual(manager.startupDebounceElapsedForTesting(), [.startRecording(mode: .holdToTalk)])
+            XCTAssertEqual(manager.holdWindowElapsedForTesting(flags: []), [.scheduleHoldWindow(milliseconds: 100)])
+            manager.syncRecordingMode(.holdToTalk)
+            XCTAssertTrue(manager.hasProvisionalHoldRequiringContinuity)
+            if interrupted {
+                let gap = manager.recoverFromDisabledTapForTesting(flags: [], timestampMs: 1_520)
+                XCTAssertTrue(gap.contains(.discardRecording(showReadyPill: false)))
+            }
+            let release = manager.modifierFlagsChangedOutputsForTesting(
+                flags: [], timestampMs: 1_500, changedKeyCode: 59)
+            XCTAssertEqual(release, interrupted ? [] : [.cancelStartupDebounce, .cancelHoldWindow, .stopRecording])
+        }
     }
 
     func testGenericModifiedHoldInterruptsWhenOtherSideOfTargetIsAdded() {
