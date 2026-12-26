@@ -1143,11 +1143,19 @@ struct SettingsView: View {
                 HStack(alignment: .center) {
                     rowText(
                         title: "Pill position",
-                        detail: "Screen edge for the dictation pill and live preview."
+                        detail: NotchScreens.offersNotch()
+                            ? "Around the notch also moves the meeting controls there, and hides the live preview."
+                            : "Screen edge for the dictation pill and live preview."
                     )
                     Spacer(minLength: DesignSystem.Spacing.md)
                     Picker("Pill position", selection: $viewModel.dictationOverlayPlacement) {
-                        ForEach(DictationOverlayPlacement.allCases, id: \.self) { placement in
+                        // Keep a saved notch choice visible while the lid is closed.
+                        ForEach(
+                            DictationOverlayPlacement.allCases.filter {
+                                $0 != .notch || viewModel.dictationOverlayPlacement == .notch
+                                    || NotchScreens.offersNotch()
+                            }, id: \.self
+                        ) { placement in
                             Text(placement.displayTitle).tag(placement)
                         }
                     }

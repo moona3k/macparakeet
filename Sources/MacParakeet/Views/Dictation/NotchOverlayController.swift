@@ -45,8 +45,9 @@ enum NotchScreens {
         )
     }
 
-    static func screen(withID id: UInt32) -> NSScreen? {
-        NSScreen.screens.first { displayID(of: $0) == id }
+    /// True when Settings should offer the notch placement.
+    static func offersNotch() -> Bool {
+        OverlaySurfaceResolver.offersNotch(displays: NSScreen.screens.compactMap(display(for:)))
     }
 
     /// True when the current setting resolves to the notch panel (the idle pill hides then).
@@ -61,7 +62,9 @@ enum NotchScreens {
 // MARK: - Panel
 
 final class NotchPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    /// Never key: a click must not pull keyboard focus from the user's app, and a
+    /// panel that can become key swallows the first click on a SwiftUI tap gesture.
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     /// AppKit must not push the panel below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }

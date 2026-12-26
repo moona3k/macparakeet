@@ -526,6 +526,7 @@ Persistent floating pill centered on the bottom (default) or top edge of the scr
 - **Collapsed:** 48×10pt dark grey capsule (subtle nub)
 - **Expanded (hover):** 148×30pt dark capsule with dots + tooltip on the screen-facing side (above at the bottom edge, below at the top)
 - **Position:** Settings → Dictation → Pill position: Bottom (default) or Top, horizontally centered, 12pt inside `visibleFrame` so the Dock and menu bar stay clear. Top also reserves menu-bar/notch height when the menu bar auto-hides or an app is full screen. Idle pill and live overlay share this placement and move immediately when it or the screen layout changes.
+- **Around the notch:** offered only when a display has a camera notch. The live overlay becomes a black shape merged with the notch, there is no idle pill, and the live preview is not shown. If the menu-bar display has no usable notch, it falls back to Top. A placement change during a dictation applies to the next one.
 - **Panel:** NSPanel, `.nonactivatingPanel`, `.borderless`, `.floating` level
 
 ### States
@@ -817,6 +818,7 @@ Default-on floating pill that appears during meeting recording unless the user d
 - **Persists** for the entire recording session while enabled — does not auto-dismiss
 - **Click** anywhere on the pill opens the meeting recording panel
 - **Stays visible** during concurrent dictation — dictation overlay appears separately
+- **Around the notch** (Settings → Dictation → Pill position): a wing left of the camera notch replaces the floating pill, with status, elapsed time and source-health warnings. It yields to dictation while that is active, and the classic pill takes over if the notch goes away mid-meeting. The surface is chosen when the meeting starts.
 - **Hides** idle pill while visible (meeting pill replaces it)
 - **Disappears** when recording stops (transitions to transcription in library)
 - **Status menu fallback** exposes Stop Recording and Open Live Meeting Panel so hidden-pill recordings remain controllable
