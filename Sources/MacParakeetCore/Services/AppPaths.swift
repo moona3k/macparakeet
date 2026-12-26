@@ -24,11 +24,13 @@ public enum AppPaths {
     // throwaway root per test process, including release-mode SwiftPM tests.
     private static let testStateRoot: String? = {
         let process = ProcessInfo.processInfo
-        guard process.environment["XCTestConfigurationFilePath"] != nil
-            || process.processName == "xctest"
-            || Bundle.allBundles.contains(where: { $0.bundlePath.hasSuffix(".xctest") })
+        guard
+            process.environment["XCTestConfigurationFilePath"] != nil
+                || process.processName == "xctest"
+                || Bundle.allBundles.contains(where: { $0.bundlePath.hasSuffix(".xctest") })
         else { return nil }
-        return FileManager.default.temporaryDirectory
+        // Match the physical work directory reported by child processes (/private/var on macOS).
+        return FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("MacParakeetTests-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("MacParakeet", isDirectory: true).path
     }()
