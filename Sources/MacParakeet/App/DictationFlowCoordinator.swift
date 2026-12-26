@@ -664,9 +664,7 @@ final class DictationFlowCoordinator {
             vm.state = .ready
             overlayViewModel = vm
 
-            let controller = overlayControllerFactory(vm)
-            controller.show()
-            overlayController = controller
+            presentOverlay(for: vm)
 
         case .rescheduleReadyDismissTimer:
             readyDismissTimer?.cancel()
@@ -692,9 +690,7 @@ final class DictationFlowCoordinator {
                 vm.onDismiss = { [weak self] in self?.sendEvent(.dismissRequested) }
                 overlayViewModel = vm
 
-                let controller = overlayControllerFactory(vm)
-                controller.show()
-                overlayController = controller
+                presentOverlay(for: vm)
             }
             vm.recordingMode = mode
             vm.processingMessage = nil
@@ -1226,6 +1222,20 @@ final class DictationFlowCoordinator {
         }
     }
 
+    private func presentOverlay(for vm: DictationOverlayViewModel) {
+        let controller = overlayControllerFactory(vm)
+        // The notch went away mid-session: re-resolve (falls back to the classic pill)
+        // and carry on with the same view model.
+        controller.onSurfaceUnavailable = { [weak self, weak vm] in
+            guard let self, let vm, self.overlayViewModel === vm else { return }
+            self.overlayController?.hide()
+            vm.isHovered = false
+            self.presentOverlay(for: vm)
+        }
+        controller.show()
+        overlayController = controller
+    }
+
     private func presentErrorOverlay(message: String) {
         if overlayViewModel == nil {
             let vm = DictationOverlayViewModel()
@@ -1234,9 +1244,7 @@ final class DictationFlowCoordinator {
             vm.onUndo = { [weak self] in self?.sendEvent(.undoRequested) }
             vm.onDismiss = { [weak self] in self?.sendEvent(.dismissRequested) }
             overlayViewModel = vm
-            let controller = overlayControllerFactory(vm)
-            controller.show()
-            overlayController = controller
+            presentOverlay(for: vm)
         }
         overlayViewModel?.state = .error(message)
     }

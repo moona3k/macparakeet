@@ -46,6 +46,27 @@ final class DictationFlowCoordinatorTests: XCTestCase {
         XCTAssertEqual(try harness.repo.fetchAll(limit: nil).map(\.rawTranscript), ["URL dictation"])
     }
 
+    func testLosingTheOverlaySurfaceMidRecordingSwapsItAndKeepsTheSession() async throws {
+        var overlays: [MicPermissionSpyDictationOverlayController] = []
+        let harness = try await makeRecordingHarness(onOverlayCreated: { overlays.append($0) })
+        harness.coordinator.startDictation(mode: .persistent, trigger: .hotkey)
+        let started = await waitUntil { self.isFlowRecording(harness.coordinator.flowStateForTesting) }
+        XCTAssertTrue(started)
+        let first = try XCTUnwrap(overlays.last)
+        let countBefore = overlays.count
+        first.viewModel.isHovered = true
+
+        first.onSurfaceUnavailable?()
+
+        XCTAssertEqual(overlays.count, countBefore + 1)
+        let second = try XCTUnwrap(overlays.last)
+        XCTAssertFalse(first.isShown)
+        XCTAssertTrue(second.isShown)
+        XCTAssertTrue(second.viewModel === first.viewModel)
+        XCTAssertFalse(second.viewModel.isHovered)
+        XCTAssertEqual(harness.coordinator.flowStateForTesting, .recording(mode: .persistent))
+    }
+
     func testURLToggleCancelsPendingEntitlementsWithoutDelayedStart() async throws {
         let harness = try await makeRecordingHarness()
         harness.coordinator.handleURLCommand(.toggle)
@@ -1042,7 +1063,8 @@ final class DictationFlowCoordinatorTests: XCTestCase {
     private func makeRecordingHarness(
         mutationArbiter: GUIMutationArbiter? = nil,
         captureSoundsEnabled: Bool = false,
-        preserveDiscarded: Bool = false
+        preserveDiscarded: Bool = false,
+        onOverlayCreated: @escaping @MainActor (MicPermissionSpyDictationOverlayController) -> Void = { _ in }
     ) async throws -> RecordingHarness {
         let dbManager = try DatabaseManager()
         let audio = MockAudioProcessor()
@@ -1085,7 +1107,11 @@ final class DictationFlowCoordinatorTests: XCTestCase {
             runtimePreferences: preferences,
             permissionService: MockPermissionService(),
             playCaptureCue: { cues.played.append($0) },
-            overlayControllerFactory: { MicPermissionSpyDictationOverlayController(viewModel: $0) },
+            overlayControllerFactory: {
+                let overlay = MicPermissionSpyDictationOverlayController(viewModel: $0)
+                onOverlayCreated(overlay)
+                return overlay
+            },
             onMenuBarIconUpdate: { _ in },
             onHistoryReload: {},
             onPresentEntitlementsAlert: { _ in }
@@ -1213,9 +1239,12 @@ private final class MicPermissionSpyDictationOverlayController: DictationOverlay
         self.viewModel = viewModel
     }
 
-    func show() {}
+    var onSurfaceUnavailable: (() -> Void)?
+    private(set) var isShown = false
 
-    func hide() {}
+    func show() { isShown = true }
+
+    func hide() { isShown = false }
 
     func resignKeyWindow() {}
 }

@@ -131,6 +131,7 @@ final class NotchOverlayController: DictationOverlayControlling {
     private var shrinkTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var isObserving = false
+    var onSurfaceUnavailable: (() -> Void)?
 
     /// Above the menu bar so the black shape covers the notch strip.
     static let panelLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
@@ -198,10 +199,12 @@ final class NotchOverlayController: DictationOverlayControlling {
     }
 
     func reposition() {
-        guard panel != nil else { return }
+        guard let panel else { return }
         guard case .notchPanel(let id, let geometry) = NotchScreens.resolve(placement: .notch), id == displayID else {
             // The notched screen is gone or no longer carries the menu bar.
-            // Stay where we are; the next session re-resolves (and falls back).
+            // No collapse animation: there is no notch left to collapse into.
+            panel.orderOut(nil)
+            onSurfaceUnavailable?()
             return
         }
         self.geometry = geometry
@@ -353,6 +356,17 @@ private struct NotchOverlayView: View {
                 Circle().fill(Color.red).frame(width: 7, height: 7)
                 NotchWaveform(viewModel: viewModel)
                     .frame(width: 44)
+            }
+            // Cancel and Stop are otherwise only in the hover sheet, out of reach for
+            // VoiceOver. Hold-to-talk has no buttons on any surface.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Recording")
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityActions {
+                if viewModel.recordingMode == .persistent {
+                    Button("Stop") { viewModel.onStop?() }
+                    Button("Cancel") { viewModel.onCancel?() }
+                }
             }
         case .countdown:
             countdownRing

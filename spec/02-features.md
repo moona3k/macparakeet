@@ -346,7 +346,7 @@ Compact dark pill, icon-only controls, positioned at bottom-center of screen (40
 
 **Pill dimensions:** ~150-180px wide, 36px tall, capsule shape (full corner radius)
 **Background:** Solid dark (`Color.black.opacity(0.9)`)
-**Position:** Centered on the bottom (default) or top screen edge, or around the camera notch on Macs that have one, per Settings → Dictation → Pill position. See `spec/04-ui-patterns.md` for geometry.
+**Position:** Centered on the bottom (default) or top screen edge, or around the camera notch when the menu-bar display has one, per Settings → Dictation → Pill position. Without a usable notch there, the notch choice falls back to Top. The dimensions, controls and tooltips in this section describe the Bottom and Top pill; around the notch, the shape follows the notch and Cancel and Stop appear as labelled buttons in a sheet on hover. See `spec/04-ui-patterns.md` for geometry.
 **Controls:** Icon buttons only, no text labels
 **Border:** Subtle white stroke (`Color.white.opacity(0.1)`, 1px)
 
@@ -368,7 +368,7 @@ Space is always reserved for the tooltip (opacity toggle, not conditional render
    - Waveform: 12 white bars, 3px wide, max 20px tall, center-peaking wave pattern, updates in real-time from audio level
    - Stop button: white square (10x10, cornerRadius 3) inside red circle, triggers stop
    - Recording timer displayed (e.g., "0:03") -- hover tooltips provide additional guidance
-   - **Live transcript preview (opt-in, `AppFeatures.liveDictationStreamingEnabled`, #517):** when enabled, a display-only stable rolling readout of in-progress text renders in a sibling panel *above* the pill (pill geometry unchanged): newest line pinned to the bottom, older lines rising and fading out at the top edge, with no mid-word truncation. The raw preview stream is stabilized into a monotonic append-only readout so shown words don't jump or disappear. It is decoupled from the paste — the final inserted text always comes from the stop-time transcription path. Per engine: Parakeet single-flight tail-window batch preview, both Nemotron builds native live partials, Whisper default-off, Cohere off because it is batch-only. Toggle and preview text size live in Settings → Capture → Dictation (`showLiveDictationPreview`, default on). See `spec/05-audio-pipeline.md` → "Dictation Live Preview".
+   - **Live transcript preview (opt-in, `AppFeatures.liveDictationStreamingEnabled`, #517):** when enabled, a display-only stable rolling readout of in-progress text renders in a sibling panel *above* the pill (pill geometry unchanged): newest line pinned to the bottom, older lines rising and fading out at the top edge, with no mid-word truncation. Not shown around the notch. The raw preview stream is stabilized into a monotonic append-only readout so shown words don't jump or disappear. It is decoupled from the paste — the final inserted text always comes from the stop-time transcription path. Per engine: Parakeet single-flight tail-window batch preview, both Nemotron builds native live partials, Whisper default-off, Cohere off because it is batch-only. Toggle and preview text size live in Settings → Capture → Dictation (`showLiveDictationPreview`, default on). See `spec/05-audio-pipeline.md` → "Dictation Live Preview".
 
 2. **Cancelled** -- `[countdown ring] [Undo button]` (~122px; 7pt side inset)
    - Countdown ring: circular progress indicator (accent color, depletes over 5 seconds) with remaining seconds number in center
@@ -413,7 +413,7 @@ Space is always reserved for the tooltip (opacity toggle, not conditional render
 - [x] Hold shortcut activates hold-mode, release auto-stops and pastes
 - [x] Hotkey trigger configurable to bare modifiers, standalone keys, modifier+key chords, and modifier-only chords via record-a-shortcut UI; Fn+Space is supported and Escape remains reserved
 - [x] Overlay appears at bottom-center with waveform animation
-- [x] Optional display-only live transcript preview renders above the pill while speaking, decoupled from the paste (`liveDictationStreamingEnabled`, `main`-only)
+- [x] Optional display-only live transcript preview renders above the pill while speaking (Bottom and Top placements), decoupled from the paste (`liveDictationStreamingEnabled`, `main`-only)
 - [x] Hover tooltips display correctly on non-activating panel
 - [ ] Parakeet transcribes with <500ms end-to-end latency for short dictations
 - [x] Text auto-pastes into active app, clipboard restored afterward

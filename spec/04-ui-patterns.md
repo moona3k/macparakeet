@@ -519,14 +519,14 @@ Components:
 
 ## Idle Pill (v0.1)
 
-Persistent floating pill centered on the bottom (default) or top edge of the screen, always visible when the app is running and not actively dictating. Provides a visual anchor so users always know MacParakeet is ready.
+Persistent floating pill centered on the bottom (default) or top edge of the screen, always visible when the app is running and not actively dictating, except with the Around the notch placement. Provides a visual anchor so users always know MacParakeet is ready.
 
 ### Dimensions
 
 - **Collapsed:** 48×10pt dark grey capsule (subtle nub)
 - **Expanded (hover):** 148×30pt dark capsule with dots + tooltip on the screen-facing side (above at the bottom edge, below at the top)
 - **Position:** Settings → Dictation → Pill position: Bottom (default) or Top, horizontally centered, 12pt inside `visibleFrame` so the Dock and menu bar stay clear. Top also reserves menu-bar/notch height when the menu bar auto-hides or an app is full screen. Idle pill and live overlay share this placement and move immediately when it or the screen layout changes.
-- **Around the notch:** offered only when a display has a camera notch. The live overlay becomes a black shape merged with the notch, there is no idle pill, and the live preview is not shown. If the menu-bar display has no usable notch, it falls back to Top. A placement change during a dictation applies to the next one.
+- **Around the notch:** offered only when a display has a camera notch. The live overlay becomes a black shape merged with the notch, there is no idle pill, and the live preview is not shown. If the menu-bar display has no usable notch, it falls back to Top. A placement change during a dictation applies to the next one, but losing the notch mid-dictation (lid closed, menu bar moved) moves the overlay to the classic pill right away.
 - **Panel:** NSPanel, `.nonactivatingPanel`, `.borderless`, `.floating` level
 
 ### States
@@ -565,7 +565,7 @@ Persistent floating pill centered on the bottom (default) or top edge of the scr
 
 ### Behavior
 
-- **Show:** On app launch and after every dictation exit (stop, cancel, error, dismiss)
+- **Show:** On app launch and after every dictation exit (stop, cancel, error, dismiss). Never shown while the overlay is around the notch.
 - **Hide:** When dictation starts
 - **Click:** Starts persistent dictation (same as the hands-free shortcut)
 - **Hover:** Expands pill, shows tooltip
@@ -592,7 +592,7 @@ Compact dark pill overlay, always-on-top on the same screen edge as the idle pil
 - **Height:** 36px
 - **Corner radius:** 18px (fully rounded)
 - **Width:** Dynamic, fits content. Persistent dictation recording and cancelled/Undo use 7pt horizontal padding, matching the 7pt vertical inset, so cancel/stop and the countdown/Undo controls sit in the capsule hemispheres. Hold-to-talk recording keeps 16pt — it has no end circles and the compact dot+timer+waveform cluster already looked right at the wider inset. Command recording and processing-with-copy keep 16pt.
-- **Position:** Same edge as the idle pill, horizontally centered, 12pt inside the visible frame. When top-anchored, the stack mirrors: pill on the edge, then live preview, load caption, and hover tooltip below it.
+- **Position:** Same edge as the idle pill, horizontally centered, 12pt inside the visible frame. When top-anchored, the stack mirrors: pill on the edge, then live preview, load caption, and hover tooltip below it. Around the notch there is no live preview; load captions and errors appear in a sheet below the notch.
 - **Background:** `#1C1C1E` (system dark) at 95% opacity
 - **Shadow:** 0 4px 12px rgba(0,0,0,0.3)
 
@@ -817,7 +817,7 @@ Default-on floating pill that appears during meeting recording unless the user d
 - **Quit** during Starting capture offers End & Transcribe or Discard, matching Stop-during-start. Quit during the permission prompt still only cancels.
 - **Persists** for the entire recording session while enabled — does not auto-dismiss
 - **Click** anywhere on the pill opens the meeting recording panel
-- **Stays visible** during concurrent dictation — dictation overlay appears separately
+- **Stays visible** during concurrent dictation — dictation overlay appears separately (except around the notch, below)
 - **Around the notch** (Settings → Dictation → Pill position): a wing left of the camera notch replaces the floating pill, with status, elapsed time and source-health warnings. It yields to dictation while that is active, and the classic pill takes over if the notch goes away mid-meeting. The surface is chosen when the meeting starts.
 - **Hides** idle pill while visible (meeting pill replaces it)
 - **Disappears** when recording stops (transitions to transcription in library)
@@ -868,7 +868,7 @@ Floating panel opened from the meeting recording pill. Shows live notes, live tr
 During concurrent dictation + meeting recording:
 - Meeting panel stays open and continues showing live preview
 - Dictation overlay appears/disappears independently
-- Both pills are visible simultaneously
+- Both pills are visible simultaneously, except around the notch: the meeting wing hides while dictation uses the notch and returns afterwards
 - Menu bar icon follows priority: meeting > dictation > file transcription > idle
 
 ---

@@ -108,6 +108,7 @@ struct SettingsView: View {
     @State private var automaticallyChecksForUpdates: Bool
     @State private var automaticallyDownloadsUpdates: Bool
     @State private var copiedBuildIdentity = false
+    @State private var hasNotchDisplay = NotchScreens.offersNotch()
     /// Which downloaded model a destructive confirmation is pending for. Drives
     /// the shared delete-confirmation alert on the Engine tab.
     @State private var pendingModelDeletion: PendingModelDeletion?
@@ -143,6 +144,11 @@ struct SettingsView: View {
         self._rootViewModel = State(initialValue: SettingsRootViewModel(initialTab: requestedTab))
         self._automaticallyChecksForUpdates = State(initialValue: updater.automaticallyChecksForUpdates)
         self._automaticallyDownloadsUpdates = State(initialValue: updater.automaticallyDownloadsUpdates)
+    }
+
+    /// Keeps a saved notch choice visible while the lid is closed.
+    private var showsNotchPlacement: Bool {
+        hasNotchDisplay || viewModel.dictationOverlayPlacement == .notch
     }
 
     var body: some View {
@@ -203,6 +209,11 @@ struct SettingsView: View {
         }
         .onDisappear {
             viewModel.stopPermissionPolling()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+        ) { _ in
+            hasNotchDisplay = NotchScreens.offersNotch()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             viewModel.engine.refreshSpeechEngineSwitchAvailability()
@@ -1143,18 +1154,15 @@ struct SettingsView: View {
                 HStack(alignment: .center) {
                     rowText(
                         title: "Pill position",
-                        detail: NotchScreens.offersNotch()
-                            ? "Around the notch also moves the meeting controls there, and hides the live preview."
+                        detail: showsNotchPlacement
+                            ? "Around the notch also moves the meeting controls there and hides the live preview. If the menu bar is on a display without a notch, the pill sits at the top instead."
                             : "Screen edge for the dictation pill and live preview."
                     )
                     Spacer(minLength: DesignSystem.Spacing.md)
                     Picker("Pill position", selection: $viewModel.dictationOverlayPlacement) {
-                        // Keep a saved notch choice visible while the lid is closed.
                         ForEach(
-                            DictationOverlayPlacement.allCases.filter {
-                                $0 != .notch || viewModel.dictationOverlayPlacement == .notch
-                                    || NotchScreens.offersNotch()
-                            }, id: \.self
+                            DictationOverlayPlacement.allCases.filter { $0 != .notch || showsNotchPlacement },
+                            id: \.self
                         ) { placement in
                             Text(placement.displayTitle).tag(placement)
                         }
