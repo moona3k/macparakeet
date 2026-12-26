@@ -991,6 +991,7 @@ public final class SettingsViewModel {
     private var meetingRecoveryService: MeetingRecordingRecoveryServicing?
     private var sharedMicStream: SharedMicrophoneStream?
     private let defaults: UserDefaults
+    private let dictationsDirPath: @Sendable () -> String
     private let youtubeDownloadsDirPath: @Sendable () -> String
     private let meetingRecordingsDirPath: @Sendable () -> String
     private let inputDevicesProvider: @Sendable () -> [AudioDeviceManager.InputDevice]
@@ -1016,6 +1017,7 @@ public final class SettingsViewModel {
 
     public init(
         defaults: UserDefaults = .standard,
+        dictationsDirPath: @escaping @Sendable () -> String = { AppPaths.dictationsDir },
         youtubeDownloadsDirPath: @escaping @Sendable () -> String = { AppPaths.youtubeDownloadsDir },
         meetingRecordingsDirPath: @escaping @Sendable () -> String = { AppPaths.meetingRecordingsDir },
         parakeetModelVariantCached: @escaping @Sendable (ParakeetModelVariant) -> Bool = {
@@ -1056,6 +1058,7 @@ public final class SettingsViewModel {
     ) {
         AutoSaveService.migrateLegacyMeetingSettingsIfNeeded(defaults: defaults)
         self.defaults = defaults
+        self.dictationsDirPath = dictationsDirPath
         self.youtubeDownloadsDirPath = youtubeDownloadsDirPath
         self.meetingRecordingsDirPath = meetingRecordingsDirPath
         self.inputDevicesProvider = inputDevicesProvider
@@ -2008,7 +2011,7 @@ public final class SettingsViewModel {
             logger.error("Failed to clear dictations error=\(error.localizedDescription, privacy: .public)")
         }
         // Also remove any saved audio files (best effort).
-        let dir = AppPaths.dictationsDir
+        let dir = dictationsDirPath()
         if FileManager.default.fileExists(atPath: dir) {
             try? FileManager.default.removeItem(atPath: dir)
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
