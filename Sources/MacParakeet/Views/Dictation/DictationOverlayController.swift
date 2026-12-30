@@ -53,10 +53,17 @@ protocol DictationOverlayControlling: AnyObject {
     func hide()
     func resignKeyWindow()
     func reposition()
+    /// Called when a display change removes the surface this overlay is drawn on.
+    var onSurfaceUnavailable: (() -> Void)? { get set }
 }
 
 extension DictationOverlayControlling {
     func reposition() {}
+    /// Edge pills always have a screen edge, so only the notch overlay stores this.
+    var onSurfaceUnavailable: (() -> Void)? {
+        get { nil }
+        set {}
+    }
 }
 
 extension NSPanel {
