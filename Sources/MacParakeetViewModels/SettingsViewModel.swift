@@ -1022,6 +1022,7 @@ public final class SettingsViewModel {
             // Unified is a separate FluidAudio runtime with no `AsrModelVersion`;
             // dispatch it to its own engine's cache check.
             if $0 == .orukeet { return OrukeetModelStore.isInstalled }
+            if $0.usesOpenRambleEngine { return OpenRambleModelStore.isInstalled }
             if $0.usesUnifiedEngine { return ParakeetUnifiedEngine.isModelCached() }
             guard let version = $0.asrModelVersion else { return false }
             return STTRuntime.isModelCached(version: version)
@@ -1034,6 +1035,7 @@ public final class SettingsViewModel {
         },
         deleteParakeetModelOnDisk: @escaping @Sendable (ParakeetModelVariant) -> Bool = {
             if $0 == .orukeet { return OrukeetModelStore.delete() }
+            if $0.usesOpenRambleEngine { return OpenRambleModelStore.delete() }
             if $0.usesUnifiedEngine { return ParakeetUnifiedEngine.deleteModel() }
             guard let version = $0.asrModelVersion else { return false }
             return STTRuntime.deleteParakeetModel(version: version)

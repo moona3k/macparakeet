@@ -6529,6 +6529,7 @@ private struct EngineOptionCard: View {
             case .v2: "English stability • word timestamps"
             case .unified: "Readable English • word timestamps"
             case .orukeet: "Orukeet preview • 25 languages"
+            case .openRamble: "OpenRamble preview • noisy rooms • word timestamps"
             }
         case .nemotron:
             nemotronVariant.isEnglishOnly

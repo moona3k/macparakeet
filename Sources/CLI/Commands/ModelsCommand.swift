@@ -136,7 +136,7 @@ extension ModelsCommand {
 
         @Argument(
             help:
-                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-large-v3-v20240930-turbo-632MB."
+                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, parakeet-openramble, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-large-v3-v20240930-turbo-632MB."
         )
         var variant: String
 
@@ -292,7 +292,7 @@ extension ModelsCommand {
 
         @Argument(
             help:
-                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-large-v3-v20240930-turbo-632MB."
+                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, parakeet-openramble, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-large-v3-v20240930-turbo-632MB."
         )
         var id: String
 
@@ -510,6 +510,7 @@ func parakeetDownloadVariant(
 /// builds use the shared `AsrManager` cache.
 func isParakeetVariantCached(_ variant: ParakeetModelVariant) -> Bool {
     if variant == .orukeet { return OrukeetModelStore.isInstalled }
+    if variant.usesOpenRambleEngine { return OpenRambleModelStore.isInstalled }
     if variant.usesUnifiedEngine {
         return ParakeetUnifiedEngine.isModelCached()
     }
@@ -521,6 +522,7 @@ func isParakeetVariantCached(_ variant: ParakeetModelVariant) -> Bool {
 @discardableResult
 func deleteParakeetVariant(_ variant: ParakeetModelVariant) -> Bool {
     if variant == .orukeet { return OrukeetModelStore.delete() }
+    if variant.usesOpenRambleEngine { return OpenRambleModelStore.delete() }
     if variant.usesUnifiedEngine {
         return ParakeetUnifiedEngine.deleteModel()
     }
@@ -535,6 +537,10 @@ func downloadParakeetVariant(
 ) async throws {
     if variant == .orukeet {
         try await OrukeetModelStore.download(onProgress: onProgress)
+        return
+    }
+    if variant.usesOpenRambleEngine {
+        try await OpenRambleModelStore.download(onProgress: onProgress)
         return
     }
     if variant.usesUnifiedEngine {
@@ -559,6 +565,17 @@ private let cohereModelID = "cohere-transcribe"
 
 private func speechModelLifecycle(for key: SpeechEngineVariantKey) -> SpeechEngineModelLifecycle {
     SpeechEngineCapabilityRegistry.capabilities(for: key).modelLifecycle
+}
+
+/// Orukeet and OpenRamble already carry a complete product name in
+/// `displayName`; the stock Parakeet builds need the marketing name in front.
+func parakeetDisplayName(
+    for variant: ParakeetModelVariant,
+    lifecycle: SpeechEngineModelLifecycle
+) -> String {
+    variant == .orukeet || variant.usesOpenRambleEngine
+        ? variant.displayName
+        : "\(lifecycle.modelName) (\(variant.displayName))"
 }
 
 private let cohereModelLifecycle = speechModelLifecycle(for: .cohere)
@@ -595,7 +612,7 @@ func resolveWhisperDownloadModel(_ variant: String) throws -> String {
     }
     guard normalizedInput.lowercased().hasPrefix("whisper-") else {
         throw ValidationError(
-            "Unsupported model identifier '\(variant)'. Use a parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-* id from `models list`."
+            "Unsupported model identifier '\(variant)'. Use a parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, parakeet-openramble, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-* id from `models list`."
         )
     }
     guard let whisperVariant = WhisperModelVariant.normalize(normalizedInput) else {
@@ -829,7 +846,7 @@ func loadSelectableSpeechModels(
         let lifecycle = capabilities.modelLifecycle
         return SelectableSpeechModel(
             id: parakeetModelID(for: variant),
-            name: variant == .orukeet ? variant.displayName : "\(lifecycle.modelName) (\(variant.displayName))",
+            name: parakeetDisplayName(for: variant, lifecycle: lifecycle),
             engine: SpeechEnginePreference.parakeet.rawValue,
             variant: lifecycle.variantID ?? variant.rawValue,
             size: lifecycle.approximateDownloadSize,
@@ -1062,7 +1079,7 @@ func resolveModelDeletionTarget(
         let lifecycle = speechModelLifecycle(for: .parakeet(parakeetVariant))
         return ModelDeletionTarget(
             kind: .parakeet(parakeetVariant),
-            displayName: parakeetVariant == .orukeet ? parakeetVariant.displayName : "\(lifecycle.modelName) (\(parakeetVariant.displayName))"
+            displayName: parakeetDisplayName(for: parakeetVariant, lifecycle: lifecycle)
         )
     }
     if let nemotronVariant = selection.nemotronVariant {
@@ -1133,6 +1150,8 @@ private func parseParakeetSelectionVariant(_ lowered: String) -> ParakeetModelVa
         return .unified
     case "orukeet":
         return .orukeet
+    case "openramble", "open-ramble", "ramble":
+        return .openRamble
     default:
         return nil
     }

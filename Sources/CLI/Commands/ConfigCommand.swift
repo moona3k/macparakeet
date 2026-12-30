@@ -36,10 +36,11 @@ struct ConfigCommand: ParsableCommand {
                                     (Clean processing; off keeps
                                     Portuguese/German um)
           speech-engine             parakeet|nemotron|whisper|cohere default: parakeet
-          parakeet-model            v3|v2|unified|orukeet                   default: v3
+          parakeet-model            v3|v2|unified|orukeet|openramble     default: v3
                                     (v3=supported languages, v2=English
                                     timestamps, unified=readable English timestamps,
-                                    orukeet=multilingual preview)
+                                    orukeet=multilingual preview,
+                                    openramble=noisy-room GGUF preview)
           nemotron-model            multilingual-1120ms|            default: multilingual-1120ms
                                     english-1120ms (Beta streaming)
           nemotron-language         auto|<Nemotron language code>   default: auto
@@ -121,9 +122,9 @@ struct ConfigCommand: ParsableCommand {
         ),
         CLIConfigKeySpec(
             key: "parakeet-model",
-            valueSyntax: "v3|v2|unified|orukeet",
-            allowedValues: ["v3", "v2", "unified", "orukeet"],
-            summary: "Default Parakeet build: v3 supported languages, v2 English timestamps, Unified readable English timestamps, or orukeet (multilingual preview)."
+            valueSyntax: "v3|v2|unified|orukeet|openramble",
+            allowedValues: ["v3", "v2", "unified", "orukeet", "openramble"],
+            summary: "Default Parakeet build: v3 supported languages, v2 English timestamps, Unified readable English timestamps, orukeet (multilingual preview), or openramble (noisy-room GGUF preview)."
         ),
         CLIConfigKeySpec(
             key: "nemotron-model",
@@ -674,8 +675,10 @@ struct ConfigCommand: ParsableCommand {
             return .unified
         case "orukeet":
             return .orukeet
+        case "openramble", "open-ramble", "ramble":
+            return .openRamble
         default:
-            throw ValidationError("Invalid value for parakeet-model: '\(value)'. Use v3 (multilingual), v2 (English-only), unified (English-only with punctuation/capitalization), or orukeet (multilingual preview).")
+            throw ValidationError("Invalid value for parakeet-model: '\(value)'. Use v3 (multilingual), v2 (English-only), unified (English-only with punctuation/capitalization), orukeet (multilingual preview), or openramble (noisy-room GGUF preview).")
         }
     }
 

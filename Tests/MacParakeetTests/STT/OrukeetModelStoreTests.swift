@@ -87,14 +87,14 @@ final class OrukeetModelStoreTests: XCTestCase {
     }
 
     private func checkSharedCancellation(cancelFirst: Bool) async throws {
-        let gate = OrukeetInstallationTestGate()
+        let gate = ModelInstallationTestGate()
         let started = expectation(description: "one shared installation")
         started.assertForOverFulfill = true
         let firstJoined = expectation(description: "first subscriber")
         let secondJoined = expectation(description: "second subscriber")
         let survivorProgress = expectation(description: "remaining subscriber receives progress")
         let cancelledReturned = expectation(description: "cancelled subscriber returns promptly")
-        let installation = OrukeetInstallation { progress in
+        let installation = ModelInstallation { progress in
             started.fulfill()
             await gate.wait()
             try Task.checkCancellation()
@@ -148,12 +148,12 @@ final class OrukeetModelStoreTests: XCTestCase {
     }
 
     func testLastCancellationStopsInstallAndRetryWaitsForCleanup() async throws {
-        let gate = OrukeetInstallationTestGate()
-        let probe = OrukeetInstallationTestProbe()
+        let gate = ModelInstallationTestGate()
+        let probe = ModelInstallationTestProbe()
         let started = expectation(description: "first installation started")
         let cancelledReturned = expectation(description: "lone caller returns promptly")
         let retryStarted = expectation(description: "retry starts after cleanup")
-        let installation = OrukeetInstallation { _ in
+        let installation = ModelInstallation { _ in
             let attempt = await probe.start()
             if attempt == 1 {
                 started.fulfill()
@@ -247,7 +247,7 @@ final class OrukeetModelStoreTests: XCTestCase {
     }
 }
 
-private actor OrukeetInstallationTestGate {
+private actor ModelInstallationTestGate {
     private var isOpen = false
     private var receivedProgress = false
     private var continuation: CheckedContinuation<Void, Never>?
@@ -271,7 +271,7 @@ private actor OrukeetInstallationTestGate {
     }
 }
 
-private actor OrukeetInstallationTestProbe {
+private actor ModelInstallationTestProbe {
     private var attempts = 0
     private var active = 0
     private var maximumActive = 0

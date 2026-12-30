@@ -99,6 +99,14 @@ declared license, and included license filenames in the generated manifest.
 - Used for: Local speaker activity detection, up to eight speakers per analyzed source
 - Model files download separately. Attribution and the license text are included in [`NemotronDiarization.txt`](Sources/MacParakeet/Resources/Legal/NemotronDiarization.txt), copied into app bundles under `Contents/Resources/Legal/`.
 
+### transcribe.cpp
+
+- License: MIT License
+- Source: <https://github.com/handy-computer/transcribe.cpp>
+- Consumed as: pinned prebuilt `TranscribeCpp.xcframework` SwiftPM binary target (v0.6.0)
+- Used for: Optional OpenRamble Voice v3 GGUF speech recognition engine (Metal on Apple silicon)
+- Note: the xcframework embeds ggml and its third-party notices (`LICENSE`, `LICENSE.ggml`, `LICENSE.miniz`, `LICENSE.silero_vad`), which ship inside the framework bundle.
+
 ### WhisperKit
 
 - License: MIT License
@@ -250,3 +258,15 @@ declared license, and included license filenames in the generated manifest.
 ## Orukeet optional model weights
 
 Orukeet is an optional download from [oruk/orukeet](https://huggingface.co/oruk/orukeet), an Oruk adaptation of NVIDIA Parakeet v3. The model weights are licensed under [Creative Commons Attribution-ShareAlike 4.0](https://huggingface.co/oruk/orukeet/blob/main/LICENSE). They are not bundled with this application.
+
+## OpenRamble Voice v3 optional model weights
+
+OpenRamble Voice v3 is an optional GGUF download from
+[mikwiseman/openramble-voice-v3-gguf](https://huggingface.co/mikwiseman/openramble-voice-v3-gguf),
+a Parakeet TDT 0.6B fine-tune by WaiWai, LLC, based on
+[moondream/parakeet-ultra](https://huggingface.co/moondream/parakeet-ultra) and
+ultimately [nvidia/parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
+The weights are licensed under
+[Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+They are not bundled with this application; MacParakeet downloads the pinned
+`Q8_0` file from Hugging Face, verifies its SHA-256, and runs it locally.

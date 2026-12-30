@@ -2684,6 +2684,8 @@ struct SettingsView: View {
                     parakeetModelOptionRow(.unified)
                     Divider()
                     parakeetModelOptionRow(.orukeet)
+                    Divider()
+                    parakeetModelOptionRow(.openRamble)
                 }
             }
             .transition(.opacity)

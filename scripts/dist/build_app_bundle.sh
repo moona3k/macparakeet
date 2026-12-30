@@ -137,6 +137,12 @@ run_xcodebuild() {
   xcodebuild "$@" >>"$XCODE_BUILD_LOG" 2> >(tee -a "$XCODE_BUILD_LOG" >&2)
 }
 
+# The xcodebuild product directory that owns PackageFrameworks/ and resource
+# bundles. Set by build_xcodebuild so the SwiftPM framework embedding below can
+# find dynamic binaryTarget artifacts (Sparkle, transcribe.cpp).
+APP_PRODUCT_DIR=""
+APP_PRODUCT_DIR_X86=""
+
 build_xcodebuild() {
   # Xcode compiles assets and generates resource accessors for a relocatable app bundle.
   if [[ "$SKIP_BUILD" == "1" ]]; then
@@ -169,6 +175,8 @@ build_xcodebuild() {
 
     # Copy resource bundles from arm build output (they are data-only).
     local product_dir="$dd_arm/Build/Products/Release"
+    APP_PRODUCT_DIR="$product_dir"
+    APP_PRODUCT_DIR_X86="$dd_x86/Build/Products/Release"
     copy_resource_bundles "$product_dir"
   else
     local dd="$XCODE_DERIVED_DATA"
@@ -189,6 +197,7 @@ build_xcodebuild() {
     cp "$bin" "$MACOS_DIR/$APP_NAME"
     chmod +x "$MACOS_DIR/$APP_NAME"
 
+    APP_PRODUCT_DIR="$product_dir"
     copy_resource_bundles "$product_dir"
   fi
 }
@@ -229,10 +238,47 @@ copy_cli_binary() {
 
   cp "$cli_bin_path" "$MACOS_DIR/macparakeet-cli"
   chmod +x "$MACOS_DIR/macparakeet-cli"
+  if ! otool -l "$MACOS_DIR/macparakeet-cli" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+    install_name_tool -add_rpath '@executable_path/../Frameworks' "$MACOS_DIR/macparakeet-cli"
+  fi
   echo "Bundled CLI: $MACOS_DIR/macparakeet-cli"
 }
 
 build_xcodebuild
+
+# Embed SwiftPM binaryTarget frameworks (other than Sparkle, handled below) and
+# point the app at Contents/Frameworks. Without this, an app linked against a
+# dynamic binary artifact launches but dyld cannot find it.
+embed_swiftpm_frameworks() {
+  local product_dir="${APP_PRODUCT_DIR:-}"
+  [[ -n "$product_dir" && -d "$product_dir/PackageFrameworks" ]] || return 0
+  local fw
+  for fw in "$product_dir/PackageFrameworks"/*.framework; do
+    [[ -d "$fw" ]] || continue
+    local name
+    name="$(basename "$fw")"
+    [[ "$name" == "Sparkle.framework" ]] && continue
+    rm -rf "$FRAMEWORKS_DIR/$name"
+    cp -RH "$fw" "$FRAMEWORKS_DIR/"
+    if [[ "$UNIVERSAL" == "1" && -d "$APP_PRODUCT_DIR_X86/PackageFrameworks/$name" ]]; then
+      local bin_rel="${name%.framework}"
+      lipo -create \
+        "$fw/Versions/Current/$bin_rel" \
+        "$APP_PRODUCT_DIR_X86/PackageFrameworks/$name/Versions/Current/$bin_rel" \
+        -output "$FRAMEWORKS_DIR/$name/Versions/Current/$bin_rel"
+    fi
+    echo "Embedded SwiftPM framework: $name"
+  done
+}
+
+embed_swiftpm_frameworks
+
+# The app binary must load embedded frameworks from Contents/Frameworks at
+# runtime; xcodebuild's absolute PackageFrameworks rpath only works in place.
+APP_BINARY="$MACOS_DIR/$APP_NAME"
+if ! otool -l "$APP_BINARY" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+  install_name_tool -add_rpath '@executable_path/../Frameworks' "$APP_BINARY"
+fi
 echo "[2/4] Assembling app bundle…"
 
 copy_cli_binary
@@ -623,6 +669,7 @@ if [[ -f "$ROOT_DIR/THIRD_PARTY_LICENSES.md" ]]; then
 fi
 cp "$ROOT_DIR/Sources/MacParakeet/Resources/Legal/MarkdownDependencies.txt" "$LEGAL_DIR/MarkdownDependencies.txt"
 cp "$ROOT_DIR/Sources/MacParakeet/Resources/Legal/NemotronDiarization.txt" "$LEGAL_DIR/NemotronDiarization.txt"
+cp "$ROOT_DIR/Sources/MacParakeet/Resources/Legal/TranscribeCpp.txt" "$LEGAL_DIR/TranscribeCpp.txt"
 echo "Bundled legal notices: $LEGAL_DIR"
 
 echo "[3/4] Writing Info.plist…"
