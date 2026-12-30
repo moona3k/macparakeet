@@ -1539,50 +1539,39 @@ final class TranscriptionViewModelTests: XCTestCase {
 
     // MARK: - File Drop
 
-    func testHandleFileDropReturnsFalseWhenAlreadyTranscribing() {
+    func testTranscribeFilesRejectsDropsWhileTranscribing() {
         viewModel.configure(transcriptionService: mockService, transcriptionRepo: mockRepo)
         viewModel.isTranscribing = true
-        let handled = viewModel.handleFileDrop(providers: [])
-        XCTAssertFalse(handled)
+        XCTAssertFalse(
+            viewModel.transcribeFiles(urls: [URL(fileURLWithPath: "/tmp/memo.m4a")], source: .dragDrop))
     }
 
-    func testHandleFileDropSkipsUnsupportedAndUsesSupportedProvider() async throws {
-        let expectedResult = Transcription(
-            fileName: "clip.wav",
-            rawTranscript: "Dropped transcript",
-            status: .completed
-        )
-        await mockService.configure(result: expectedResult)
+    func testImportedRecordingCopiesWithoutTranscriptionAreRemovedWhenWorkEnds() async throws {
+        let manager = FileManager.default
+        let fixture = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: fixture) }
+        let imports = fixture.appendingPathComponent("imported-recordings", isDirectory: true)
+        let drop = imports.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: drop, withIntermediateDirectories: true)
+        let abandoned = drop.appendingPathComponent("Abandoned.txt")
+        let claimed = drop.appendingPathComponent("Claimed.txt")
+        try Data([1]).write(to: abandoned)
+        try Data([2]).write(to: claimed)
+        mockRepo.transcriptions = [
+            Transcription(fileName: "Claimed.txt", filePath: claimed.path, status: .error, sourceType: .file)
+        ]
         viewModel.configure(transcriptionService: mockService, transcriptionRepo: mockRepo)
+        viewModel.importedRecordingsDirectory = imports
 
-        let tempDir = FileManager.default.temporaryDirectory
-        let unsupportedURL = tempDir.appendingPathComponent("drop-\(UUID().uuidString).txt")
-        let supportedURL = tempDir.appendingPathComponent("drop-\(UUID().uuidString).wav")
-        try "text".write(to: unsupportedURL, atomically: true, encoding: .utf8)
-        try Data([0, 1, 2]).write(to: supportedURL)
-        defer {
-            try? FileManager.default.removeItem(at: unsupportedURL)
-            try? FileManager.default.removeItem(at: supportedURL)
+        // Unsupported files end discovery without starting transcription.
+        XCTAssertTrue(
+            viewModel.transcribeFiles(urls: [abandoned, claimed], source: .dragDrop, importedRecordingsFolder: drop))
+
+        for _ in 0..<100 where manager.fileExists(atPath: abandoned.path) {
+            try await Task.sleep(for: .milliseconds(20))
         }
-
-        let unsupportedProvider = try XCTUnwrap(NSItemProvider(contentsOf: unsupportedURL))
-        let supportedProvider = try XCTUnwrap(NSItemProvider(contentsOf: supportedURL))
-
-        var accepted = false
-        let handled = viewModel.handleFileDrop(
-            providers: [unsupportedProvider, supportedProvider],
-            onAccepted: { accepted = true }
-        )
-        XCTAssertTrue(handled)
-
-        try await Task.sleep(for: .milliseconds(300))
-
-        let callCount = await mockService.transcribeCallCount
-        let lastFileURL = await mockService.lastFileURL
-        XCTAssertEqual(callCount, 1)
-        XCTAssertEqual(lastFileURL?.pathExtension.lowercased(), "wav")
-        XCTAssertTrue(accepted)
-        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertFalse(manager.fileExists(atPath: abandoned.path))
+        XCTAssertTrue(manager.fileExists(atPath: claimed.path))
     }
 
     // MARK: - Load

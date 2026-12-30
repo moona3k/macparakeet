@@ -365,7 +365,12 @@ public final class TranscriptionViewModel {
     private var activeProgressSpeechEngine: SpeechEngineSelection?
     private var activeProgressWhisperVariant: String?
     private var activeProgressNemotronVariant: NemotronModelVariant?
-    private var activeDropRequestID: UUID?
+    /// App-owned `imported-recordings/<UUID>/` folders handed to
+    /// `transcribeFiles`. Once file work is idle, copies without a saved
+    /// transcription are removed.
+    private var pendingImportedRecordingFolders: Set<URL> = []
+    private var isImportedRecordingSweepScheduled = false
+    var importedRecordingsDirectory = URL(fileURLWithPath: AppPaths.importedRecordingsDir, isDirectory: true)
     private var speakerRenameGenerations: [UUID: Int] = [:]
     private var speakerRenameArtifactRefreshTasks: [UUID: Task<Void, Never>] = [:]
     private var speakerRenameArtifactRefreshTokens: [UUID: UUID] = [:]
@@ -378,8 +383,6 @@ public final class TranscriptionViewModel {
     private var meetingNotesSaveToken: UUID?
     private var meetingNotesSaveRequestTokens: [UUID: UUID] = [:]
     private var meetingNotesArtifactWarnings: [UUID: String] = [:]
-    private var dropPendingCount = 0
-    private var dropCollectedURLs: [URL] = []
     private static let configurationError = "Transcription services are unavailable. Please try again."
     private let logger = Logger(subsystem: "com.macparakeet.viewmodels", category: "TranscriptionViewModel")
     private let defaults: UserDefaults
@@ -580,13 +583,25 @@ public final class TranscriptionViewModel {
 
     /// Admit local-file discovery. `true` means the request was accepted;
     /// unsupported/empty input is reported asynchronously after discovery.
+    ///
+    /// - Parameter importedRecordingsFolder: An app-owned
+    ///   `imported-recordings/<UUID>/` folder holding `urls`. Copies that end
+    ///   without a saved transcription (cancel, unsupported, failed preflight)
+    ///   are removed once file work is idle.
     @discardableResult
-    public func transcribeFiles(urls: [URL], source: TelemetryTranscriptionSource = .file) -> Bool {
+    public func transcribeFiles(
+        urls: [URL],
+        source: TelemetryTranscriptionSource = .file,
+        importedRecordingsFolder: URL? = nil
+    ) -> Bool {
         guard transcriptionService != nil else {
             reportMissingConfiguration("transcriptionService", action: "transcribeFiles")
             return false
         }
         guard canStartTranscription, !urls.isEmpty else { return false }
+        if let importedRecordingsFolder {
+            pendingImportedRecordingFolders.insert(importedRecordingsFolder)
+        }
         let requestID = UUID()
         fileDiscoveryID = requestID
         isDiscoveringFiles = true
@@ -746,12 +761,14 @@ public final class TranscriptionViewModel {
                 transcriptionTask = nil
                 audioTrackPreflightID = nil
                 isInspectingAudioTracks = false
+                scheduleImportedRecordingSweep()
             } catch {
                 guard audioTrackPreflightID == preflightID else { return }
                 transcriptionTask = nil
                 audioTrackPreflightID = nil
                 isInspectingAudioTracks = false
                 setError(message: error.localizedDescription)
+                scheduleImportedRecordingSweep()
             }
         }
     }
@@ -810,6 +827,32 @@ public final class TranscriptionViewModel {
         pendingAudioTrackExpansion = nil
         pendingMultiTrackFilePaths.removeAll()
         pendingAudioTrackPreflightFailedPaths.removeAll()
+        scheduleImportedRecordingSweep()
+    }
+
+    /// Runs on the next main-actor turn so a synchronous hand-off (a batch
+    /// advancing, preflight starting the files) is not mistaken for idle.
+    /// A sweep that finds work still active waits for the next trigger.
+    private func scheduleImportedRecordingSweep() {
+        guard !pendingImportedRecordingFolders.isEmpty, !isImportedRecordingSweepScheduled else { return }
+        isImportedRecordingSweepScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            isImportedRecordingSweepScheduled = false
+            guard canStartTranscription else { return }
+            let folders = pendingImportedRecordingFolders
+            pendingImportedRecordingFolders.removeAll()
+            let repo = transcriptionRepo
+            for folder in folders {
+                TranscriptionAssetCleanup.removeUnclaimedImportedRecordings(
+                    in: folder, importsDirectory: importedRecordingsDirectory
+                ) { path in
+                    // Keep the copy when the row lookup is unavailable.
+                    guard let repo, let rows = try? repo.fetchByFilePath(path, sourceType: .file) else { return true }
+                    return !rows.isEmpty
+                }
+            }
+        }
     }
 
     public func transcribeURL() {
@@ -891,46 +934,6 @@ public final class TranscriptionViewModel {
                 completeFailedTranscription(taskID: taskID, error: error, failedURL: url)
             }
         }
-    }
-
-    public func handleFileDrop(
-        providers: [NSItemProvider],
-        onAccepted: (@MainActor @Sendable () -> Void)? = nil
-    ) -> Bool {
-        guard canStartTranscription else { return false }
-        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier("public.file-url") }
-        guard !fileProviders.isEmpty else { return false }
-
-        let requestID = UUID()
-        activeDropRequestID = requestID
-        dropPendingCount = fileProviders.count
-        dropCollectedURLs = []
-
-        // Collect every dropped URL (files and folders), then dispatch once when
-        // the last provider resolves. `transcribeFiles` expands folders, applies
-        // the supported-extension filter, and chooses single vs. batch.
-        for provider in fileProviders {
-            provider.loadItem(forTypeIdentifier: "public.file-url") { item, _ in
-                let droppedURL: URL? = (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-
-                Task { @MainActor in
-                    guard self.activeDropRequestID == requestID else { return }
-                    if let droppedURL {
-                        self.dropCollectedURLs.append(droppedURL)
-                    }
-                    self.dropPendingCount -= 1
-                    guard self.dropPendingCount == 0 else { return }
-
-                    self.activeDropRequestID = nil
-                    let urls = self.dropCollectedURLs
-                    self.dropCollectedURLs = []
-                    if self.transcribeFiles(urls: urls, source: .dragDrop) {
-                        onAccepted?()
-                    }
-                }
-            }
-        }
-        return true
     }
 
     private var unsupportedDropMessage: String {
@@ -1247,6 +1250,7 @@ public final class TranscriptionViewModel {
             audioTrackPreflightID = nil
             transcriptionTask = nil
             isInspectingAudioTracks = false
+            scheduleImportedRecordingSweep()
         }
     }
 
@@ -1680,6 +1684,7 @@ public final class TranscriptionViewModel {
         progressPhase = .preparing
         progressHeadline = Self.headline(for: .preparing)
         progressSubline = nil
+        scheduleImportedRecordingSweep()
     }
 
     private func updateProgress(with progress: TranscriptionProgress, taskID: UUID? = nil) {
