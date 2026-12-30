@@ -32,8 +32,11 @@ let packageDependencies: [Package.Dependency] = [
     // 0.17.4 adds native Nemotron 3 diarization with the M3 ANE compilation fix.
     // 0.17.7 adds the Community-1 fixes for digital silence (FluidAudio #988)
     // and zero-padded zero-vote re-embeds (FluidAudio #982).
+    // 0.18.7 adds Cohere Transcribe 2.0 and 2.0 Nano with word timestamps
+    // (FluidAudio #1234, #1240). DiarizationService pins `exclusiveSegments`
+    // to keep the 0.17.7 default that 0.18.2 changed (#1081).
     // See ADR-010 and the matched diarization comparison before future bumps.
-    .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.17.7"),
+    .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.7"),
     // ArgumentParser for CLI
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
     // Sparkle for auto-updates (non-App Store distribution)

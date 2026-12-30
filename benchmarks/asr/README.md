@@ -298,6 +298,24 @@ subsets (macro WER 2.74% vs 3.06%) and in the same speed and memory band.
 Nine of the 25 claimed languages were not in the FLEURS mirror used here.
 CJK remains a failure for both models.
 
+## Cohere Transcribe 2.0 and 2.0 Nano, measured 2026-12-16
+
+Cohere Transcribe 2.0 and 2.0 Nano are checkpoints of the Cohere engine
+(`cohere-2` and `cohere-2-nano` in `manifest.json`, `--cohere-model 2.0` or
+`2.0-nano`), not new engines. A same-machine run of full LibriSpeech, four
+FLEURS languages at n=150, the speed micro-bench, and the FluidAudio 0.17.7 to
+0.18.7 regression checks is written up in
+[`docs/research/2026-12-16-cohere-transcribe-2-benchmark.md`](../../docs/research/2026-12-16-cohere-transcribe-2-benchmark.md).
+
+That run used an Apple M5 Max / 36 GB / macOS 26.6 and does not replace the
+macOS 15 tables above. Cohere 2.0 reached 1.97% macro WER and beat a same-machine
+Parakeet Unified run significantly on both English subsets; it tied 03-2026 on
+LibriSpeech and beat it on all four FLEURS languages. 2.0 Nano (2.47%) tied
+Unified on English. The same run found and fixed a `speed_bench.py` flaw: the
+batch run was differenced against the cold single-file run, so a Core ML cache
+the cold run left behind was credited to inference speed. The harness now
+repeats the single-file run first.
+
 ## Status & limitations
 
 - **English: full sets, final-grade.** Multilingual: **capped** FLEURS (150/lang),
@@ -307,8 +325,10 @@ CJK remains a failure for both models.
   full-set English run. `results/{*.jsonl, stride200/}` keep the first-200 +
   stride-200 evidence that motivated it.
 - **Cohere speed/memory** in the committed results is measured via the legacy
-  FluidAudio CLI reference harness. The runner now supports MacParakeet's Cohere
-  CLI runtime, so confirm that path before making release or Settings claims.
+  FluidAudio CLI reference harness. The 2026-12-16 Cohere 2.0 run measured all
+  three Cohere checkpoints through `macparakeet-cli` on the GPU compute policy,
+  on another machine and under partial load; rerun idle before making release
+  claims.
 - **Not benchmarked:** Qwen3-ASR and Moonshine (need an MLX runtime — deferred).
   Changing defaults or automatic engine routing is a separate ADR/spec-gated
   product change, even when the benchmark evidence is favorable.

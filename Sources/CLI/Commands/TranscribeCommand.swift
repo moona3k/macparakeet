@@ -52,6 +52,13 @@ enum TranscribeNemotronModel: String, ExpressibleByArgument, CaseIterable, Senda
     case english = "english-1120ms"
 }
 
+enum TranscribeCohereModel: String, ExpressibleByArgument, CaseIterable, Sendable {
+    case appDefault = "app-default"
+    case march2026 = "03-2026"
+    case transcribe2Nano = "2.0-nano"
+    case transcribe2 = "2.0"
+}
+
 enum SpeakerDetectionOption: String, ExpressibleByArgument, CaseIterable, Sendable {
     case appDefault = "app-default"
     case on
@@ -116,6 +123,9 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
 
     @Option(name: .long, help: "Nemotron Beta build: app-default, multilingual-1120ms, english-1120ms. app-default follows the saved preference; ignored for Parakeet, Cohere, and Whisper. The English build ignores --language.")
     var nemotronModel: TranscribeNemotronModel = .appDefault
+
+    @Option(name: .long, help: "Cohere model: app-default, 03-2026, 2.0-nano, 2.0. app-default follows the saved preference; ignored for Parakeet, Nemotron, and Whisper. 2.0-nano and 2.0 return word timestamps.")
+    var cohereModel: TranscribeCohereModel = .appDefault
 
     @Option(help: "Downloaded media retention: app-default, keep, delete.")
     var downloadedAudio: DownloadedAudioPolicy = .appDefault
@@ -231,6 +241,7 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
         storedNemotronLanguage: String? = nil,
         storedCohereLanguage: String? = nil,
         explicitLanguage: String?,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> SpeechEngineSelection {
         let preference: SpeechEnginePreference
@@ -241,6 +252,7 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
             preference = shouldFallbackCohereAppDefaultToParakeet(
                 requestedEngine: engine,
                 storedEngine: storedEngine,
+                cohereModelVariant: cohereModelVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             ) ? .parakeet : storedPreference
             language = switch preference {
@@ -272,25 +284,37 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
     static func shouldFallbackCohereAppDefaultToParakeet(
         requestedEngine: TranscribeSpeechEngine,
         storedEngine: String?,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> Bool {
         guard requestedEngine == .appDefault,
               SpeechEnginePreference(rawValue: storedEngine ?? "") == .cohere else {
             return false
         }
-        let status = SpeechEngineCapabilityRegistry.memoryRequirementStatus(
-            for: .cohere,
+        return !cohereMemoryRequirementStatus(
+            cohereModelVariant,
+            physicalMemoryBytes: physicalMemoryBytes
+        ).isSatisfied
+    }
+
+    static func cohereMemoryRequirementStatus(
+        _ variant: CohereModelVariant,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> SpeechEngineMemoryRequirementStatus {
+        SpeechEngineCapabilityRegistry.memoryRequirementStatus(
+            for: SpeechEngineVariantKey.cohere(variant),
             physicalMemoryBytes: physicalMemoryBytes
         )
-        return !status.isSatisfied
     }
 
     static func validateSpeechEngineMemoryRequirement(
         _ speechEngine: SpeechEngineSelection,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) throws {
         try validateCLISpeechEngineMemoryRequirement(
             for: speechEngine.engine,
+            cohereModelVariant: cohereModelVariant,
             physicalMemoryBytes: physicalMemoryBytes
         )
     }
@@ -300,7 +324,10 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
         speechEngine: SpeechEngineSelection
     ) throws {
         guard speechEngine.engine == .cohere, let explicitLanguage else { return }
-        let languagePolicy = SpeechEngineCapabilityRegistry.capabilities(for: .cohere).supportedLanguages
+        // Every Cohere checkpoint shares the same 14 languages.
+        let languagePolicy = SpeechEngineCapabilityRegistry.capabilities(
+            for: SpeechEngineVariantKey.cohere(SpeechEnginePreference.defaultCohereModelVariant)
+        ).supportedLanguages
         let supportedLanguageCodes = languagePolicy.supportedLanguageCodes ?? []
         guard let normalizedLanguage = SpeechEnginePreference.normalizeCohereLanguage(explicitLanguage),
               supportedLanguageCodes.contains(normalizedLanguage) else {
@@ -309,6 +336,22 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
                 "Invalid value for --language with Cohere: '\(explicitLanguage)'. "
                     + "Cohere has no auto-detect; use one of: \(supported)."
             )
+        }
+    }
+
+    static func resolveCohereModelVariant(
+        _ option: TranscribeCohereModel,
+        storedVariant: CohereModelVariant
+    ) -> CohereModelVariant {
+        switch option {
+        case .appDefault:
+            return storedVariant
+        case .march2026:
+            return .march2026
+        case .transcribe2Nano:
+            return .transcribe2Nano
+        case .transcribe2:
+            return .transcribe2
         }
     }
 
@@ -534,6 +577,10 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
             let defaults = macParakeetAppDefaults()
             let storedSpeechEngine = defaults.string(forKey: SpeechEnginePreference.defaultsKey)
             let physicalMemoryBytes = ProcessInfo.processInfo.physicalMemory
+            let cohereVariant = Self.resolveCohereModelVariant(
+                self.cohereModel,
+                storedVariant: SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+            )
             let speechEngine = Self.resolveSpeechEngine(
                 self.engine,
                 storedEngine: storedSpeechEngine,
@@ -541,15 +588,17 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
                 storedNemotronLanguage: SpeechEnginePreference.nemotronDefaultLanguage(defaults: defaults),
                 storedCohereLanguage: SpeechEnginePreference.cohereDefaultLanguage(defaults: defaults),
                 explicitLanguage: self.language,
+                cohereModelVariant: cohereVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             )
             if Self.shouldFallbackCohereAppDefaultToParakeet(
                 requestedEngine: self.engine,
                 storedEngine: storedSpeechEngine,
+                cohereModelVariant: cohereVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             ) {
-                let status = SpeechEngineCapabilityRegistry.memoryRequirementStatus(
-                    for: .cohere,
+                let status = Self.cohereMemoryRequirementStatus(
+                    cohereVariant,
                     physicalMemoryBytes: physicalMemoryBytes
                 )
                 printErr(
@@ -558,6 +607,7 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
             }
             try Self.validateSpeechEngineMemoryRequirement(
                 speechEngine,
+                cohereModelVariant: cohereVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             )
             try Self.validateCohereLanguageOverride(self.language, speechEngine: speechEngine)
@@ -625,6 +675,7 @@ struct TranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding {
                 // Thread the resolved language into the engine — the no-`language:`
                 // transcribe path the CLI uses otherwise falls back to English.
                 let createdCohereEngine = CohereTranscribeEngine(
+                    modelVariant: cohereVariant,
                     computePolicy: CohereTranscribeEngine.ComputePolicy.current(defaults: defaults),
                     defaultLanguageCode: speechEngine.language
                 )

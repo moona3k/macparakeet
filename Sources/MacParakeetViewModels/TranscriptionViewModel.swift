@@ -45,6 +45,10 @@ public final class TranscriptionViewModel {
         /// Persisted Nemotron build a Nemotron rerun would load (STTRuntime
         /// resolves the persisted variant at run start).
         public let nemotronVariant: NemotronModelVariant
+        /// Persisted Cohere checkpoint a Cohere rerun would load. Drives the
+        /// engine card's subtitle: 2.0 checkpoints emit word timestamps (so
+        /// speaker labels too), 03-2026 emits plain text.
+        public let cohereVariant: CohereModelVariant
         /// Persisted Parakeet build a Parakeet rerun would load. Drives the
         /// engine card's subtitle so it reflects the actual v3/v2/Unified
         /// posture (e.g. Unified is English-only and emits word timestamps)
@@ -421,7 +425,9 @@ public final class TranscriptionViewModel {
             }
         self.isCohereModelDownloaded =
             isCohereModelDownloaded ?? {
-                CohereTranscribeEngine.isModelCached()
+                CohereTranscribeEngine.isModelCached(
+                    variant: SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+                )
             }
     }
 
@@ -972,6 +978,7 @@ public final class TranscriptionViewModel {
         let parakeetVariant = SpeechEnginePreference.parakeetModelVariant(defaults: defaults)
         let nemotronVariant = SpeechEnginePreference.nemotronModelVariant(defaults: defaults)
         let whisperVariant = SpeechEnginePreference.whisperModelVariant(defaults: defaults)
+        let cohereVariant = SpeechEnginePreference.cohereModelVariant(defaults: defaults)
 
         let choices = retranscriptionEngineOrder(primary: primaryEngine.engine).map { engine in
             let selection = SpeechEngineSelection(
@@ -983,7 +990,8 @@ public final class TranscriptionViewModel {
                     for: engine,
                     parakeetModelVariant: parakeetVariant,
                     nemotronModelVariant: nemotronVariant,
-                    whisperModelVariant: whisperVariant
+                    whisperModelVariant: whisperVariant,
+                    cohereModelVariant: cohereVariant
                 )
             else {
                 preconditionFailure("Missing SpeechEngineCapabilities row for \(engine.rawValue)")
@@ -1003,6 +1011,7 @@ public final class TranscriptionViewModel {
             primaryEngine: primaryEngine,
             choices: choices,
             nemotronVariant: nemotronVariant,
+            cohereVariant: cohereVariant,
             parakeetVariant: parakeetVariant,
             primaryReflectsTranscriptEngine: primaryReflectsTranscriptEngine
         )
@@ -1034,7 +1043,7 @@ public final class TranscriptionViewModel {
         case .cohere:
             return isCohereModelDownloaded()
                 ? nil
-                : "Download Cohere Transcribe in Settings before trying Cohere."
+                : "Download \(SpeechEnginePreference.cohereModelVariant(defaults: defaults).modelName) in Settings before trying Cohere."
         }
     }
 
@@ -1705,7 +1714,8 @@ public final class TranscriptionViewModel {
             sourceKind: sourceKind,
             engine: speechEngine.engine,
             whisperVariant: whisperVariant,
-            nemotronVariant: nemotronVariant
+            nemotronVariant: nemotronVariant,
+            cohereVariant: SpeechEnginePreference.cohereModelVariant(defaults: defaults)
         )
     }
 
@@ -1761,7 +1771,8 @@ public final class TranscriptionViewModel {
         sourceKind: SourceKind,
         engine: SpeechEnginePreference,
         whisperVariant: String,
-        nemotronVariant: NemotronModelVariant
+        nemotronVariant: NemotronModelVariant,
+        cohereVariant: CohereModelVariant
     ) -> String? {
         switch phase {
         case .downloading:
@@ -1789,7 +1800,7 @@ public final class TranscriptionViewModel {
                 let friendly = SpeechEnginePreference.friendlyVariantName(whisperVariant)
                 return "Whisper \(friendly) \u{00B7} Local Core ML"
             case .cohere:
-                return "Cohere Transcribe \u{00B7} Local Core ML"
+                return "\(cohereVariant.modelName) \u{00B7} Local Core ML"
             }
         case .identifyingSpeakers:
             return

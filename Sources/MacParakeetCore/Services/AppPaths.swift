@@ -231,6 +231,12 @@ public enum AppPaths {
             return .parakeetJa
         case .phonon2:
             return .phonon2
+        case .phonon25:
+            return .phonon25
+        case .bark3:
+            return .bark3
+        case .bark3Clean:
+            return .bark3Clean
         }
     }
 

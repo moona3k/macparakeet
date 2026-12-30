@@ -12,7 +12,9 @@ Engines (`--engine` -> macparakeet-cli flags); --language hint set from the FLEU
     nemotron-multi   -> --engine nemotron --nemotron-model multilingual-1120ms --language <hint>
     parakeet-v3      -> --engine parakeet --parakeet-model v3 --language <hint>   (EU+en; not CJK)
     parakeet-orukeet -> --engine parakeet --parakeet-model orukeet --language <hint>
-    cohere           -> --engine cohere --language <hint>
+    cohere           -> --engine cohere --cohere-model 03-2026 --language <hint>
+    cohere-2-nano    -> --engine cohere --cohere-model 2.0-nano --language <hint>
+    cohere-2         -> --engine cohere --cohere-model 2.0 --language <hint>
 
 Score with score_multi.py (WER for en, CER for ko/ja/zh).
 """
@@ -36,7 +38,10 @@ ENGINES = {
     "nemotron-multi": lambda hint: ["--engine", "nemotron", "--nemotron-model", "multilingual-1120ms", "--language", hint],
     "parakeet-v3": lambda hint: ["--engine", "parakeet", "--parakeet-model", "v3", "--language", hint],
     "parakeet-orukeet": lambda hint: ["--engine", "parakeet", "--parakeet-model", "orukeet", "--language", hint],
-    "cohere": lambda hint: ["--engine", "cohere", "--language", hint],
+    # Pinned: bare `--engine cohere` follows the app's saved checkpoint.
+    "cohere": lambda hint: ["--engine", "cohere", "--cohere-model", "03-2026", "--language", hint],
+    "cohere-2-nano": lambda hint: ["--engine", "cohere", "--cohere-model", "2.0-nano", "--language", hint],
+    "cohere-2": lambda hint: ["--engine", "cohere", "--cohere-model", "2.0", "--language", hint],
 }
 
 

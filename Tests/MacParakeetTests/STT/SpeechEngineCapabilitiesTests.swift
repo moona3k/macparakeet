@@ -63,7 +63,7 @@ final class SpeechEngineCapabilitiesTests: XCTestCase {
         XCTAssertTrue(unifiedStatus.detail.contains("Parakeet English (Unified)"))
 
         let cohereStatus = CustomVocabularyBoostingPresentation.status(
-            for: SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+            for: SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.march2026))
         )
         XCTAssertEqual(cohereStatus.title, "Clean corrections only")
         XCTAssertTrue(cohereStatus.detail.contains("Cohere"))
@@ -103,34 +103,103 @@ final class SpeechEngineCapabilitiesTests: XCTestCase {
         XCTAssertEqual(whisper.supportedLanguages.supportedLanguageCodes?.first, WhisperLanguageCatalog.autoCode)
         XCTAssertEqual(whisper.modelLifecycle.variantID, WhisperModelVariant.largeV3Turbo632MB.rawValue)
 
-        let cohere = SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+        let cohere = SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.march2026))
         XCTAssertFalse(cohere.supportsTailPreview)
         XCTAssertFalse(cohere.providesWordTimestamps)
         XCTAssertFalse(cohere.supportsMeetingLivePreview)
         XCTAssertFalse(cohere.supportsCustomVocabulary)
         XCTAssertEqual(cohere.supportedLanguages.mode, .selectable)
         XCTAssertEqual(cohere.modelLifecycle.minimumMemoryBytes, 16 * 1024 * 1024 * 1024)
-        XCTAssertEqual(cohere.telemetryIdentity.engineVariant, .cohereComputePolicy)
+        XCTAssertEqual(cohere.telemetryIdentity.engineVariant, .cohereComputePolicy(.march2026))
+    }
+
+    func testCohereTwoPointOhRowsAddWordTimestampsButStayBatchOnly() {
+        let gib: UInt64 = 1024 * 1024 * 1024
+        for variant in [CohereModelVariant.transcribe2Nano, .transcribe2] {
+            let row = SpeechEngineCapabilityRegistry.capabilities(for: .cohere(variant))
+            XCTAssertTrue(row.providesWordTimestamps, variant.rawValue)
+            // Word timings feed final transcripts only, never live preview.
+            XCTAssertFalse(row.supportsMeetingLivePreview, variant.rawValue)
+            XCTAssertFalse(row.supportsTailPreview, variant.rawValue)
+            XCTAssertFalse(row.supportsNativeLiveDictation, variant.rawValue)
+            XCTAssertFalse(row.supportsCustomVocabulary, variant.rawValue)
+            XCTAssertEqual(row.modelLifecycle.variantID, variant.rawValue)
+            XCTAssertEqual(row.modelLifecycle.modelName, variant.modelName)
+            XCTAssertEqual(row.telemetryIdentity.engineVariant, .cohereComputePolicy(variant))
+        }
+        XCTAssertEqual(
+            SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.transcribe2Nano))
+                .modelLifecycle.minimumMemoryBytes,
+            8 * gib
+        )
+        XCTAssertEqual(
+            SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.transcribe2)).modelLifecycle.minimumMemoryBytes,
+            16 * gib
+        )
+    }
+
+    func testCohereEngineLookupFollowsTheGivenCheckpoint() {
+        XCTAssertEqual(
+            SpeechEngineCapabilityRegistry.variantKey(for: .cohere, cohereModelVariant: .transcribe2Nano),
+            .cohere(.transcribe2Nano)
+        )
+        XCTAssertEqual(
+            SpeechEngineCapabilityRegistry.variantKey(for: .cohere),
+            .cohere(SpeechEnginePreference.defaultCohereModelVariant)
+        )
+        let cohereVariants = SpeechEngineVariantKey.allCases.compactMap { key -> CohereModelVariant? in
+            if case .cohere(let variant) = key { return variant }
+            return nil
+        }
+        XCTAssertEqual(Set(cohereVariants), Set(CohereModelVariant.allCases))
+    }
+
+    func testCohereTelemetryVariantKeepsBarePolicyFor032026() {
+        let suiteName = "com.macparakeet.tests.cohere-telemetry.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        CohereTranscribeEngine.ComputePolicy.gpu.save(to: defaults)
+
+        XCTAssertEqual(SpeechEngineTelemetryVariant.cohereComputePolicy(.march2026).value(defaults: defaults), "gpu")
+        XCTAssertEqual(
+            SpeechEngineTelemetryVariant.cohereComputePolicy(.transcribe2Nano).value(defaults: defaults),
+            "2.0-nano-gpu"
+        )
+        XCTAssertEqual(
+            SpeechEngineTelemetryVariant.cohereComputePolicy(.transcribe2).value(defaults: defaults), "2.0-gpu"
+        )
     }
 
     func testMemoryRequirementStatusReadsCapabilityRegistryFloor() {
         let gib: UInt64 = 1024 * 1024 * 1024
 
         let below = SpeechEngineCapabilityRegistry.memoryRequirementStatus(
-            for: .cohere,
+            for: SpeechEngineVariantKey.cohere(.march2026),
             physicalMemoryBytes: 15 * gib
         )
         XCTAssertEqual(below.minimumMemoryBytes, 16 * gib)
         XCTAssertFalse(below.isSatisfied)
         XCTAssertEqual(
             below.insufficientMemoryMessage,
-            "Cohere Transcribe needs 16 GB of memory or more — this Mac has less."
+            "Cohere Transcribe 03-2026 needs 16 GB of memory or more — this Mac has less."
         )
 
         XCTAssertTrue(
             SpeechEngineCapabilityRegistry.satisfiesMemoryRequirement(
-                for: .cohere,
+                for: SpeechEngineVariantKey.cohere(.march2026),
                 physicalMemoryBytes: 16 * gib
+            )
+        )
+        XCTAssertTrue(
+            SpeechEngineCapabilityRegistry.satisfiesMemoryRequirement(
+                for: SpeechEngineVariantKey.cohere(.transcribe2Nano),
+                physicalMemoryBytes: 8 * gib
+            )
+        )
+        XCTAssertFalse(
+            SpeechEngineCapabilityRegistry.satisfiesMemoryRequirement(
+                for: SpeechEngineVariantKey.cohere(.transcribe2),
+                physicalMemoryBytes: 8 * gib
             )
         )
     }

@@ -3914,6 +3914,7 @@ private actor MockSpeechEngineSwitcher: SpeechEngineSwitching {
     private(set) var preferences: [SpeechEnginePreference] = []
     private(set) var parakeetVariants: [ParakeetModelVariant] = []
     private(set) var nemotronVariants: [NemotronModelVariant] = []
+    private(set) var cohereVariants: [CohereModelVariant] = []
     private var shouldBlockNextSwitch = false
     private var switchContinuation: CheckedContinuation<Void, Never>?
     private var releaseRequested = false
@@ -3969,6 +3970,19 @@ private actor MockSpeechEngineSwitcher: SpeechEngineSwitching {
                     switchContinuation = continuation
                 }
             }
+        }
+        if let error {
+            throw error
+        }
+    }
+
+    func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
+        cohereVariants.append(variant)
+        for message in progressMessages {
+            onProgress?(message)
         }
         if let error {
             throw error

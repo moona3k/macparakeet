@@ -51,6 +51,10 @@ protocol STTRuntimeProtocol: Sendable {
         _ variant: NemotronModelVariant,
         onProgress: (@Sendable (String) -> Void)?
     ) async throws
+    func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws
     func currentSpeechEngineSelection() async -> SpeechEngineSelection
     func currentSpeechEngineCapabilities() async -> SpeechEngineCapabilities
     func speechEngineCapabilities(
@@ -264,6 +268,10 @@ public actor STTRuntime: STTRuntimeProtocol {
     /// created on first use; sibling of the other speech engines. Batch-only
     /// (no live dictation / preview path).
     private var cohereEngine: CohereTranscribeEngine?
+    /// The active Cohere checkpoint. Mutable because the user can switch
+    /// checkpoints at runtime (`setCohereModelVariant`); `ensureCohereEngine`
+    /// builds the engine for it.
+    private var cohereModelVariant: CohereModelVariant
     private let defaults: UserDefaults
     private let physicalMemoryBytes: @Sendable () -> UInt64
     private var speechEngineActivity = SpeechEngineActivity()
@@ -296,6 +304,7 @@ public actor STTRuntime: STTRuntimeProtocol {
         speechEngine: SpeechEnginePreference = .parakeet,
         nemotronModelVariant: NemotronModelVariant = SpeechEnginePreference.defaultNemotronModelVariant,
         whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         defaults: UserDefaults = .standard,
         inferenceGate: ANEInferenceGate = .shared,
         physicalMemoryBytes: @escaping @Sendable () -> UInt64 = { ProcessInfo.processInfo.physicalMemory },
@@ -311,6 +320,7 @@ public actor STTRuntime: STTRuntimeProtocol {
         self.speechEngine = speechEngine
         self.nemotronModelVariant = nemotronModelVariant
         self.whisperModelVariant = WhisperEngine.normalizeModelVariant(whisperModelVariant)
+        self.cohereModelVariant = cohereModelVariant
         self.defaults = defaults
         self.inferenceGate = inferenceGate
         self.physicalMemoryBytes = physicalMemoryBytes
@@ -611,16 +621,19 @@ public actor STTRuntime: STTRuntimeProtocol {
         return engine
     }
 
-    /// Owns the single Cohere engine instance. The compute policy is read once
-    /// at construction; language is supplied per-call, so an existing engine is
-    /// always reusable. Cohere job serialization lives in `STTScheduler`, so
-    /// construction only needs this actor's normal single-threaded mutation.
+    /// Owns the single Cohere engine instance for ``cohereModelVariant``. The
+    /// compute policy is read once at construction; language is supplied
+    /// per-call, so an existing engine is reusable while the checkpoint is
+    /// unchanged (`setCohereModelVariant` unloads it before switching). Cohere
+    /// job serialization lives in `STTScheduler`, so construction only needs
+    /// this actor's normal single-threaded mutation.
     private func ensureCohereEngine() throws -> CohereTranscribeEngine {
         try validateMemoryRequirement(for: .cohere)
-        if let cohereEngine {
+        if let cohereEngine, cohereEngine.modelVariant == cohereModelVariant {
             return cohereEngine
         }
         let engine = CohereTranscribeEngine(
+            modelVariant: cohereModelVariant,
             computePolicy: CohereTranscribeEngine.ComputePolicy.current(defaults: defaults)
         )
         cohereEngine = engine
@@ -1521,11 +1534,11 @@ public actor STTRuntime: STTRuntimeProtocol {
         _ = Self.removeNemotronModelFiles(
             at: NemotronEnglishEngine.defaultCacheRoot().deletingLastPathComponent()
         )
-        // Cohere caches under `…/Models/cohere-transcribe/q8`; remove the family
-        // root so a full clear can't strand the precision subdirectory.
-        _ = CohereTranscribeEngine.deleteModel(
-            cacheRoot: CohereTranscribeEngine.defaultCacheRoot().deletingLastPathComponent()
-        )
+        // Each Cohere checkpoint caches under its own family root
+        // (`…/Models/cohere-transcribe/q8`, `cohere-transcribe-2.0-nano/q8`,
+        // `cohere-transcribe-2.0/f16`); remove every family root so a full
+        // clear can't strand a precision subdirectory.
+        _ = CohereTranscribeEngine.deleteAllModels()
         setBackgroundWarmUpState(.idle)
         Telemetry.send(.modelOperation(
             operationID: operationContext.operationID,
@@ -1861,6 +1874,77 @@ public actor STTRuntime: STTRuntimeProtocol {
             logger.error("nemotron_variant_switch_failed to=\(variant.rawValue, privacy: .public) duration_s=\(duration, privacy: .public) error_type=\(AudioCaptureDiagnostics.errorType(switchError), privacy: .public) error_detail=\(switchError.localizedDescription, privacy: .private)")
             AudioCaptureDiagnostics.append(
                 "nemotron_variant_switch_failed to=\(variant.rawValue) duration_s=\(Self.formatSeconds(duration)) \(AudioCaptureDiagnostics.errorFields(switchError))"
+            )
+            throw switchError
+        }
+    }
+
+    /// Switches the Cohere checkpoint. This never downloads. When Cohere is
+    /// not the active engine, any loaded Cohere engine (for example one built
+    /// for a final-transcription route) is unloaded and the choice is only
+    /// recorded; the next Cohere use loads it. When Cohere is the active
+    /// engine the target must already be downloaded, and it is prepared
+    /// before returning, so a failed load restores the previous checkpoint.
+    public func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
+        guard variant != cohereModelVariant else { return }
+
+        guard initializationTask == nil, speechEngineActivity.isIdle else {
+            throw STTError.engineBusy
+        }
+
+        let previousVariant = cohereModelVariant
+        let startedAt = Date()
+        logger.notice("cohere_variant_switch_start to=\(variant.rawValue, privacy: .public) engine=\(self.speechEngine.rawValue, privacy: .public)")
+        AudioCaptureDiagnostics.append(
+            "cohere_variant_switch_start to=\(variant.rawValue) engine=\(self.speechEngine.rawValue)"
+        )
+
+        guard speechEngine == .cohere else {
+            await unloadCohere()
+            cohereModelVariant = variant
+            logger.notice("cohere_variant_switch_deferred to=\(variant.rawValue, privacy: .public) reason=engine_inactive")
+            AudioCaptureDiagnostics.append("cohere_variant_switch_deferred to=\(variant.rawValue) reason=engine_inactive")
+            return
+        }
+
+        try CohereTranscribeEngine.requireModelCached(variant: variant)
+
+        invalidateBackgroundWarmUp()
+        setBackgroundWarmUpState(.idle)
+
+        do {
+            onProgress?("Loading \(variant.modelName) with Core ML...")
+            await unloadCohere()
+            cohereModelVariant = variant
+            try await ensureCohereEngine().prepare(onProgress: onProgress)
+            onProgress?("\(variant.modelName) is ready")
+            let duration = Observability.durationSeconds(since: startedAt)
+            logger.notice("cohere_variant_switch_complete to=\(variant.rawValue, privacy: .public) duration_s=\(duration, privacy: .public)")
+            AudioCaptureDiagnostics.append(
+                "cohere_variant_switch_complete to=\(variant.rawValue) duration_s=\(Self.formatSeconds(duration))"
+            )
+        } catch {
+            let switchError = error
+            // Restore the previous checkpoint so the in-memory runtime matches
+            // the persisted preference; callers only save the new selection on
+            // success.
+            await unloadCohere()
+            cohereModelVariant = previousVariant
+            do {
+                try await ensureCohereEngine().prepare(onProgress: nil)
+            } catch {
+                logger.error("cohere_variant_restore_failed variant=\(previousVariant.rawValue, privacy: .public) error_type=\(AudioCaptureDiagnostics.errorType(error), privacy: .public) error_detail=\(error.localizedDescription, privacy: .private)")
+                AudioCaptureDiagnostics.append(
+                    "cohere_variant_restore_failed variant=\(previousVariant.rawValue) \(AudioCaptureDiagnostics.errorFields(error))"
+                )
+            }
+            let duration = Observability.durationSeconds(since: startedAt)
+            logger.error("cohere_variant_switch_failed to=\(variant.rawValue, privacy: .public) duration_s=\(duration, privacy: .public) error_type=\(AudioCaptureDiagnostics.errorType(switchError), privacy: .public) error_detail=\(switchError.localizedDescription, privacy: .private)")
+            AudioCaptureDiagnostics.append(
+                "cohere_variant_switch_failed to=\(variant.rawValue) duration_s=\(Self.formatSeconds(duration)) \(AudioCaptureDiagnostics.errorFields(switchError))"
             )
             throw switchError
         }
@@ -2564,7 +2648,7 @@ public actor STTRuntime: STTRuntimeProtocol {
         case .whisper:
             .whisper(WhisperModelVariant.normalize(whisperModelVariant) ?? .largeV3Turbo632MB)
         case .cohere:
-            .cohere
+            .cohere(cohereModelVariant)
         }
     }
 

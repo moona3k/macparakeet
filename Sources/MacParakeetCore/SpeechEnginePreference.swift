@@ -28,6 +28,7 @@ public enum SpeechEnginePreference: String, CaseIterable, Codable, Sendable {
     /// supported languages (default English). Stored as a primary subtag ("en",
     /// "fr", …); the engine maps it to `CohereAsrConfig.Language`.
     public static let cohereDefaultLanguageKey = "cohereDefaultLanguage"
+    public static let cohereModelVariantKey = "cohereModelVariant"
 
     /// New users stay on the `v3` build for the default local coverage lane.
     /// `v2` (English-only) is surfaced as a clearly-labeled opt-in.
@@ -43,6 +44,9 @@ public enum SpeechEnginePreference: String, CaseIterable, Codable, Sendable {
 
     public static let defaultWhisperModelVariant = WhisperModelVariant.largeV3Turbo632MB.rawValue
     public static let defaultNemotronModelVariant: NemotronModelVariant = .multilingual1120
+    /// 03-2026 stays the default so existing Cohere users keep their download
+    /// and output; the 2.0 checkpoints are opt-in.
+    public static let defaultCohereModelVariant: CohereModelVariant = .march2026
 
     public var displayName: String {
         switch self {
@@ -225,6 +229,33 @@ public enum SpeechEnginePreference: String, CaseIterable, Codable, Sendable {
             return
         }
         defaults.set(normalized, forKey: whisperModelVariantKey)
+    }
+
+    /// The persisted Cohere Transcribe checkpoint. Backed by a validated enum
+    /// so the stored value can never drift to an unsupported checkpoint. With
+    /// nothing stored it resolves to `defaultCohereModelVariant(physicalMemoryBytes:)`.
+    public static func cohereModelVariant(
+        defaults: UserDefaults = .standard,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> CohereModelVariant {
+        guard let raw = defaults.string(forKey: cohereModelVariantKey),
+              let variant = CohereModelVariant(rawValue: raw) else {
+            return defaultCohereModelVariant(physicalMemoryBytes: physicalMemoryBytes)
+        }
+        return variant
+    }
+
+    /// 03-2026 on Macs that meet its memory floor, so every Mac that could
+    /// already run Cohere keeps the same checkpoint. Below that floor Cohere
+    /// was unavailable, so those Macs start on 2.0 Nano, the only checkpoint
+    /// that fits.
+    public static func defaultCohereModelVariant(physicalMemoryBytes: UInt64) -> CohereModelVariant {
+        let floor = SpeechEngineCapabilityRegistry.cohereMinimumMemoryBytes(for: defaultCohereModelVariant)
+        return physicalMemoryBytes >= floor ? defaultCohereModelVariant : .transcribe2Nano
+    }
+
+    public static func saveCohereModelVariant(_ variant: CohereModelVariant, defaults: UserDefaults = .standard) {
+        defaults.set(variant.rawValue, forKey: cohereModelVariantKey)
     }
 
     /// The persisted Parakeet model variant, defaulting to multilingual `v3`.
@@ -614,6 +645,77 @@ public enum NemotronModelVariant: String, CaseIterable, Codable, Sendable {
         case .english1120: .multilingual1120
         }
     }
+}
+
+/// The Cohere Transcribe checkpoints surfaced by MacParakeet.
+///
+/// All three run on FluidAudio's `CoherePipeline` and share the 35 s encoder
+/// window, the 16,384-token vocabulary and the same 14 languages. 03-2026 is
+/// the original model and stays the default, so existing users keep their
+/// download and output. The 2.0 checkpoints add word timestamps (an alignment
+/// head on the encoder) and a 256-slot decoder cache. Nano is the 450M model in
+/// 8-bit; 2.0 is the full-size model, which FluidAudio ships in FP16 only
+/// because INT8 weights destroy its output.
+///
+/// The FluidAudio `CohereAsrConfig.Model` bridge lives in the STT layer
+/// (`CohereModelVariant+FluidAudio.swift`) so this preference type stays
+/// Foundation-only. Raw values match FluidAudio's model ids.
+public enum CohereModelVariant: String, CaseIterable, Codable, Sendable {
+    case march2026 = "03-2026"
+    case transcribe2Nano = "2.0-nano"
+    case transcribe2 = "2.0"
+
+    public var displayName: String {
+        switch self {
+        case .march2026: "Transcribe 03-2026"
+        case .transcribe2Nano: "Transcribe 2.0 Nano"
+        case .transcribe2: "Transcribe 2.0"
+        }
+    }
+
+    /// Marketing-grade model identifier (Local Models row, `models list`).
+    public var modelName: String {
+        switch self {
+        case .march2026: "Cohere Transcribe 03-2026"
+        case .transcribe2Nano: "Cohere Transcribe 2.0 Nano"
+        case .transcribe2: "Cohere Transcribe 2.0"
+        }
+    }
+
+    public var coverageSummary: String {
+        switch self {
+        case .march2026:
+            "Original 2B model. Plain text, no timestamps."
+        case .transcribe2Nano:
+            "Small 450M model. Includes word timestamps."
+        case .transcribe2:
+            "Full-size 2B model, highest accuracy. Includes word timestamps. Large download."
+        }
+    }
+
+    /// Approximate on-disk download footprint, rounded so the copy doesn't
+    /// read as falsely precise.
+    public var approximateDownloadSize: String {
+        switch self {
+        case .march2026: "~2.1 GB"
+        case .transcribe2Nano: "~600 MB"
+        case .transcribe2: "~4.3 GB"
+        }
+    }
+
+    /// The `macparakeet-cli models` id. 03-2026 keeps the original id so
+    /// existing scripts continue to target it.
+    public var cliModelID: String {
+        switch self {
+        case .march2026: "cohere-transcribe"
+        case .transcribe2Nano: "cohere-transcribe-2-nano"
+        case .transcribe2: "cohere-transcribe-2"
+        }
+    }
+
+    /// Whether results carry word timings. The 2.0 checkpoints ship an
+    /// alignment head; 03-2026 has none, so its transcripts stay plain text.
+    public var providesWordTimestamps: Bool { self != .march2026 }
 }
 
 public struct SpeechEngineSelection: Codable, Equatable, Sendable {

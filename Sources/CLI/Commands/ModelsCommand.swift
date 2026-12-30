@@ -70,6 +70,9 @@ extension ModelsCommand {
                 if let nemotronVariant = selection.nemotronVariant {
                     SpeechEnginePreference.saveNemotronModelVariant(nemotronVariant, defaults: defaults)
                 }
+                if let cohereVariant = selection.cohereVariant {
+                    SpeechEnginePreference.saveCohereModelVariant(cohereVariant, defaults: defaults)
+                }
 
                 let selected =
                     loadSelectableSpeechModels(defaults: defaults).first { $0.selected }
@@ -77,7 +80,8 @@ extension ModelsCommand {
                         id: selection.engine.rawValue,
                         name: selection.engine.displayName,
                         engine: selection.engine.rawValue,
-                        variant: selection.whisperVariant ?? selection.nemotronVariant?.rawValue,
+                        variant: selection.whisperVariant ?? selection.nemotronVariant?.rawValue
+                            ?? selection.cohereVariant?.rawValue,
                         size: nil,
                         installed: true,
                         selected: true,
@@ -136,7 +140,7 @@ extension ModelsCommand {
 
         @Argument(
             help:
-                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-large-v3-v20240930-turbo-632MB."
+                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, cohere-transcribe-2-nano, cohere-transcribe-2, or whisper-large-v3-v20240930-turbo-632MB."
         )
         var variant: String
 
@@ -176,11 +180,12 @@ extension ModelsCommand {
                 return
             }
 
-            if isCohereModelID(lowered) {
-                try validateCLISpeechEngineMemoryRequirement(for: .cohere)
-                print("Cohere: downloading \(cohereModelName)...")
+            if let cohereVariant = cohereDownloadVariant(from: lowered) {
+                try validateCLISpeechEngineMemoryRequirement(for: .cohere, cohereModelVariant: cohereVariant)
+                let modelName = speechModelLifecycle(for: .cohere(cohereVariant)).modelName
+                print("Cohere: downloading \(modelName)...")
                 let lastMessage = OSAllocatedUnfairLock(initialState: "")
-                _ = try await CohereTranscribeEngine.downloadModel { message in
+                _ = try await CohereTranscribeEngine.downloadModel(variant: cohereVariant) { message in
                     let shouldPrint = lastMessage.withLock { last in
                         guard last != message else { return false }
                         last = message
@@ -188,7 +193,7 @@ extension ModelsCommand {
                     }
                     if shouldPrint { print("Cohere: \(message)") }
                 }
-                print("Cohere: ready (\(cohereModelName))")
+                print("Cohere: ready (\(modelName))")
                 return
             }
 
@@ -280,7 +285,7 @@ extension ModelsCommand {
             commandName: "delete",
             abstract: "Delete one downloaded speech model, freeing its disk space.",
             discussion: """
-                Removes a single model (one Parakeet build, one Nemotron build, the Cohere model, or the Whisper variant) \
+                Removes a single model (one Parakeet build, one Nemotron build, one Cohere model, or the Whisper variant) \
                 while leaving every other model in place — unlike `models clear`, \
                 which wipes the whole local stack.
 
@@ -292,7 +297,7 @@ extension ModelsCommand {
 
         @Argument(
             help:
-                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-large-v3-v20240930-turbo-632MB."
+                "Model identifier from `models list`, e.g. parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, cohere-transcribe-2-nano, cohere-transcribe-2, or whisper-large-v3-v20240930-turbo-632MB."
         )
         var id: String
 
@@ -388,9 +393,10 @@ extension ModelsCommand {
                             message: "Deleted \(target.displayName)\(freed)."),
                         json: json
                     )
-                case .cohere:
-                    guard CohereTranscribeEngine.hasModelCacheDirectory() else {
-                        let message = "\(cohereModelName) is not downloaded — nothing to delete."
+                case .cohere(let variant):
+                    let lifecycle = speechModelLifecycle(for: .cohere(variant))
+                    guard CohereTranscribeEngine.hasModelCacheDirectory(variant: variant) else {
+                        let message = "\(lifecycle.modelName) is not downloaded — nothing to delete."
                         try printModelDeleteResult(
                             ModelDeleteResult(
                                 ok: true, id: id, displayName: target.displayName, deleted: false, message: message),
@@ -398,15 +404,16 @@ extension ModelsCommand {
                         )
                         return
                     }
-                    let removed = CohereTranscribeEngine.deleteModel()
+                    let removed = CohereTranscribeEngine.deleteModel(variant: variant)
                     guard removed else {
                         throw ModelDeletionError.deleteFailed(
-                            "Could not delete \(cohereModelName). It may be missing or in use by another process.")
+                            "Could not delete \(lifecycle.modelName). It may be missing or in use by another process.")
                     }
+                    let freed = lifecycle.approximateDownloadSize.map { " · freed \($0)" } ?? ""
                     try printModelDeleteResult(
                         ModelDeleteResult(
                             ok: true, id: id, displayName: target.displayName, deleted: true,
-                            message: "Deleted \(target.displayName) · freed \(cohereModelSize)."),
+                            message: "Deleted \(target.displayName)\(freed)."),
                         json: json
                     )
                 }
@@ -555,17 +562,9 @@ func nemotronDownloadVariant(
     return parseNemotronSelectionVariant(lowered)
 }
 
-private let cohereModelID = "cohere-transcribe"
-
 private func speechModelLifecycle(for key: SpeechEngineVariantKey) -> SpeechEngineModelLifecycle {
     SpeechEngineCapabilityRegistry.capabilities(for: key).modelLifecycle
 }
-
-private let cohereModelLifecycle = speechModelLifecycle(for: .cohere)
-
-private let cohereModelName = cohereModelLifecycle.modelName
-
-private let cohereModelSize = cohereModelLifecycle.approximateDownloadSize ?? "~2.1 GB"
 
 private func selectableModelLanguage(
     for policy: SpeechEngineLanguagePolicy,
@@ -582,10 +581,36 @@ private func selectableModelLanguage(
 }
 
 func isCohereModelID(_ lowered: String) -> Bool {
-    lowered == SpeechEnginePreference.cohere.rawValue
-        || lowered == cohereModelID
-        || lowered == "cohere-transcribe-03-2026"
-        || lowered == "cohere:transcribe"
+    lowered == SpeechEnginePreference.cohere.rawValue || parseCohereSelectionVariant(lowered) != nil
+}
+
+/// Recognizes a specific Cohere checkpoint id: each variant's `models list`
+/// id (`cohere-transcribe`, `cohere-transcribe-2-nano`, `cohere-transcribe-2`),
+/// its `cohere-transcribe-<model>` and `cohere:<model>` spellings with the
+/// FluidAudio model id (`03-2026`, `2.0-nano`, `2.0`), and the legacy
+/// `cohere:transcribe`. Bare `cohere` is not a checkpoint; callers resolve it
+/// to the persisted variant.
+func parseCohereSelectionVariant(_ lowered: String) -> CohereModelVariant? {
+    let normalized = lowered.replacingOccurrences(of: "_", with: "-")
+    if normalized == "cohere:transcribe" { return .march2026 }
+    for variant in CohereModelVariant.allCases {
+        if normalized == variant.cliModelID
+            || normalized == "cohere-transcribe-\(variant.rawValue)"
+            || normalized == "cohere:\(variant.rawValue)"
+        {
+            return variant
+        }
+    }
+    return nil
+}
+
+/// The checkpoint `models download` fetches for `lowered`: a named checkpoint,
+/// or the persisted one for bare `cohere`.
+private func cohereDownloadVariant(from lowered: String) -> CohereModelVariant? {
+    if lowered == SpeechEnginePreference.cohere.rawValue {
+        return SpeechEnginePreference.cohereModelVariant(defaults: macParakeetAppDefaults())
+    }
+    return parseCohereSelectionVariant(lowered)
 }
 
 func resolveWhisperDownloadModel(_ variant: String) throws -> String {
@@ -595,7 +620,7 @@ func resolveWhisperDownloadModel(_ variant: String) throws -> String {
     }
     guard normalizedInput.lowercased().hasPrefix("whisper-") else {
         throw ValidationError(
-            "Unsupported model identifier '\(variant)'. Use a parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, or whisper-* id from `models list`."
+            "Unsupported model identifier '\(variant)'. Use a parakeet-v2, parakeet-v3, parakeet-unified, parakeet-orukeet, nemotron-multilingual-1120ms, nemotron-english-1120ms, cohere-transcribe, cohere-transcribe-2-nano, cohere-transcribe-2, or whisper-* id from `models list`."
         )
     }
     guard let whisperVariant = WhisperModelVariant.normalize(normalizedInput) else {
@@ -617,6 +642,7 @@ struct SpeechStackPayload: Encodable {
     let nemotronModelDownloaded: Bool
     let whisperModelVariant: String
     let whisperModelDownloaded: Bool
+    let cohereModelVariant: String
     let cohereModelDownloaded: Bool
     let summary: String
 
@@ -632,6 +658,7 @@ struct SpeechStackPayload: Encodable {
         self.nemotronModelDownloaded = status.nemotronModelDownloaded
         self.whisperModelVariant = status.whisperModelVariant
         self.whisperModelDownloaded = status.whisperModelDownloaded
+        self.cohereModelVariant = status.cohereModelVariant.rawValue
         self.cohereModelDownloaded = status.cohereModelDownloaded
         self.summary = status.summary
     }
@@ -649,6 +676,7 @@ struct SpeechStackStatus: Sendable, Equatable {
     let nemotronModelDownloaded: Bool
     let whisperModelVariant: String
     let whisperModelDownloaded: Bool
+    let cohereModelVariant: CohereModelVariant
     let cohereModelDownloaded: Bool
 
     var summary: String {
@@ -704,13 +732,14 @@ func loadSpeechStackStatus(
     isNemotronModelDownloaded: (@Sendable (NemotronModelVariant) -> Bool)? = nil,
     whisperModelVariant: String? = nil,
     isWhisperModelDownloaded: (@Sendable (String) -> Bool)? = nil,
-    isCohereModelDownloaded: (@Sendable () -> Bool)? = nil
+    isCohereModelDownloaded: (@Sendable (CohereModelVariant) -> Bool)? = nil
 ) async -> SpeechStackStatus {
     let speechEngine = SpeechEnginePreference.current(defaults: defaults)
     let parakeetModelVariant = SpeechEnginePreference.parakeetModelVariant(defaults: defaults)
     let nemotronModelVariant = nemotronModelVariant ?? SpeechEnginePreference.nemotronModelVariant(defaults: defaults)
     let nemotronLanguage = SpeechEnginePreference.nemotronDefaultLanguage(defaults: defaults)
     let whisperModelVariant = whisperModelVariant ?? SpeechEnginePreference.whisperModelVariant(defaults: defaults)
+    let cohereModelVariant = SpeechEnginePreference.cohereModelVariant(defaults: defaults)
     let parakeetDownloaded =
         (isParakeetModelCached ?? { variant in
             isParakeetVariantCached(variant)
@@ -724,9 +753,9 @@ func loadSpeechStackStatus(
             WhisperEngine.isModelDownloaded(model: variant)
         })(whisperModelVariant)
     let cohereDownloaded =
-        (isCohereModelDownloaded ?? {
-            CohereTranscribeEngine.isModelCached()
-        })()
+        (isCohereModelDownloaded ?? { variant in
+            CohereTranscribeEngine.isModelCached(variant: variant)
+        })(cohereModelVariant)
     let activeSpeechModelCached =
         switch speechEngine {
         case .parakeet:
@@ -755,6 +784,7 @@ func loadSpeechStackStatus(
         nemotronModelDownloaded: nemotronDownloaded,
         whisperModelVariant: whisperModelVariant,
         whisperModelDownloaded: whisperDownloaded,
+        cohereModelVariant: cohereModelVariant,
         cohereModelDownloaded: cohereDownloaded
     )
 }
@@ -774,6 +804,7 @@ func printSpeechStackStatus(_ status: SpeechStackStatus, includeHeader: Bool = t
     print("  Nemotron model downloaded: \(status.nemotronModelDownloaded ? "Yes" : "No")")
     print("  Whisper model variant: \(status.whisperModelVariant)")
     print("  Whisper model downloaded: \(status.whisperModelDownloaded ? "Yes" : "No")")
+    print("  Cohere model variant: \(status.cohereModelVariant.rawValue)")
     print("  Cohere model downloaded: \(status.cohereModelDownloaded ? "Yes" : "No")")
     print("  Status: \(status.summary)")
 }
@@ -796,6 +827,9 @@ struct SelectableSpeechModelSelection: Equatable {
     /// Set when the selection targets a specific Parakeet build; `nil` leaves
     /// the persisted Parakeet variant untouched (e.g. a Whisper selection).
     var parakeetVariant: ParakeetModelVariant? = nil
+    /// Set when the selection targets a Cohere checkpoint (bare `cohere`
+    /// resolves to the persisted one).
+    var cohereVariant: CohereModelVariant? = nil
 }
 
 func loadSelectableSpeechModels(
@@ -803,7 +837,7 @@ func loadSelectableSpeechModels(
     isParakeetModelCached: ((ParakeetModelVariant) -> Bool)? = nil,
     isNemotronModelDownloaded: ((NemotronModelVariant) -> Bool)? = nil,
     isWhisperModelDownloaded: ((String) -> Bool)? = nil,
-    isCohereModelDownloaded: (() -> Bool)? = nil
+    isCohereModelDownloaded: ((CohereModelVariant) -> Bool)? = nil
 ) -> [SelectableSpeechModel] {
     let checkParakeetModelCached =
         isParakeetModelCached ?? {
@@ -817,7 +851,8 @@ func loadSelectableSpeechModels(
             STTClient.isNemotronModelCached(modelVariant: $0, language: nemotronLanguage)
         }
     let checkWhisperModelDownloaded = isWhisperModelDownloaded ?? { WhisperEngine.isModelDownloaded(model: $0) }
-    let checkCohereModelDownloaded = isCohereModelDownloaded ?? { CohereTranscribeEngine.isModelCached() }
+    let checkCohereModelDownloaded =
+        isCohereModelDownloaded ?? { CohereTranscribeEngine.isModelCached(variant: $0) }
     let whisperVariant =
         WhisperModelVariant.normalize(SpeechEnginePreference.whisperModelVariant(defaults: defaults))
         ?? .largeV3Turbo632MB
@@ -879,23 +914,26 @@ func loadSelectableSpeechModels(
         )
     }
 
-    let cohereCapabilities = SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
-    let cohereLifecycle = cohereCapabilities.modelLifecycle
-    return parakeetModels + nemotronModels + [
-        SelectableSpeechModel(
-            id: cohereModelID,
-            name: cohereLifecycle.modelName,
+    let currentCohereVariant = SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+    let cohereModels = CohereModelVariant.allCases.map { variant in
+        let capabilities = SpeechEngineCapabilityRegistry.capabilities(for: .cohere(variant))
+        let lifecycle = capabilities.modelLifecycle
+        return SelectableSpeechModel(
+            id: variant.cliModelID,
+            name: lifecycle.modelName,
             engine: SpeechEnginePreference.cohere.rawValue,
-            variant: cohereLifecycle.variantID,
-            size: cohereModelSize,
-            installed: checkCohereModelDownloaded(),
-            selected: currentEngine == .cohere,
+            variant: lifecycle.variantID ?? variant.rawValue,
+            size: lifecycle.approximateDownloadSize,
+            installed: checkCohereModelDownloaded(variant),
+            selected: currentEngine == .cohere && currentCohereVariant == variant,
             language: selectableModelLanguage(
-                for: cohereCapabilities.supportedLanguages,
+                for: capabilities.supportedLanguages,
                 selectedLanguage: cohereLanguage
             )
         )
-    ] + whisperModels
+    }
+
+    return parakeetModels + nemotronModels + cohereModels + whisperModels
 }
 
 func resolveSelectableSpeechModel(
@@ -950,8 +988,16 @@ func resolveSelectableSpeechModel(
         )
     }
 
-    if isCohereModelID(lowered) {
-        return SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil)
+    if lowered == SpeechEnginePreference.cohere.rawValue {
+        return SelectableSpeechModelSelection(
+            engine: .cohere,
+            whisperVariant: nil,
+            cohereVariant: SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+        )
+    }
+
+    if let cohereVariant = parseCohereSelectionVariant(lowered) {
+        return SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: cohereVariant)
     }
 
     let variantInput: String?
@@ -984,7 +1030,7 @@ func validateSelectableSpeechModelDownload(
     defaults: UserDefaults = macParakeetAppDefaults(),
     isNemotronModelDownloaded: ((NemotronModelVariant, String?) -> Bool)? = nil,
     isWhisperModelDownloaded: ((String) -> Bool)? = nil,
-    isCohereModelDownloaded: (() -> Bool)? = nil,
+    isCohereModelDownloaded: ((CohereModelVariant) -> Bool)? = nil,
     physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
 ) throws {
     if let nemotronVariant = selection.nemotronVariant {
@@ -1010,14 +1056,17 @@ func validateSelectableSpeechModelDownload(
     }
 
     if selection.engine == .cohere {
+        let variant = selection.cohereVariant
+            ?? SpeechEnginePreference.cohereModelVariant(defaults: defaults, physicalMemoryBytes: physicalMemoryBytes)
         try validateCLISpeechEngineMemoryRequirement(
             for: .cohere,
+            cohereModelVariant: variant,
             physicalMemoryBytes: physicalMemoryBytes
         )
-        let downloaded = (isCohereModelDownloaded ?? { CohereTranscribeEngine.isModelCached() })()
+        let downloaded = (isCohereModelDownloaded ?? { CohereTranscribeEngine.isModelCached(variant: $0) })(variant)
         guard downloaded else {
             throw ValidationError(
-                "\(cohereModelName) is not downloaded. Run `macparakeet-cli models download \(cohereModelID)` first."
+                "\(variant.modelName) is not downloaded. Run `macparakeet-cli models download \(variant.cliModelID)` first."
             )
         }
     }
@@ -1031,7 +1080,7 @@ struct ModelDeletionTarget: Equatable {
         case nemotron(NemotronModelVariant)
         /// Normalized Whisper variant id (matches the stored preference).
         case whisper(String)
-        case cohere
+        case cohere(CohereModelVariant)
     }
 
     let kind: Kind
@@ -1079,7 +1128,11 @@ func resolveModelDeletionTarget(
         )
     }
     if selection.engine == .cohere {
-        return ModelDeletionTarget(kind: .cohere, displayName: cohereModelName)
+        let variant = selection.cohereVariant ?? SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+        return ModelDeletionTarget(
+            kind: .cohere(variant),
+            displayName: speechModelLifecycle(for: .cohere(variant)).modelName
+        )
     }
     throw ValidationError("Unknown model ID: '\(id)'. Run `macparakeet-cli models list` for valid IDs.")
 }
@@ -1102,8 +1155,9 @@ func isModelInUse(
     case .whisper(let variant):
         return currentEngine == .whisper
             && SpeechEnginePreference.whisperModelVariant(defaults: defaults) == variant
-    case .cohere:
+    case .cohere(let variant):
         return currentEngine == .cohere
+            && variant == SpeechEnginePreference.cohereModelVariant(defaults: defaults)
     }
 }
 

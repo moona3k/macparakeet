@@ -573,6 +573,7 @@ public enum TelemetrySettingName: String, Sendable, Equatable {
     case whisperDefaultLanguage = "whisper_default_language"
     case cohereLanguage = "cohere_language"
     case cohereComputePolicy = "cohere_compute_policy"
+    case cohereModelVariant = "cohere_model_variant"
     case autoSave = "auto_save"
     case meetingAutoSave = "meeting_auto_save"
     case meetingHotkey = "meeting_hotkey"
@@ -1888,9 +1889,7 @@ extension TelemetryEventSpec {
                 ParakeetModelVariant.unified.rawValue,
                 NemotronModelVariant.multilingual1120.rawValue,
                 NemotronModelVariant.english1120.rawValue,
-                CohereTranscribeEngine.ComputePolicy.ane.rawValue,
-                CohereTranscribeEngine.ComputePolicy.gpu.rawValue,
-            ]
+            ] + CohereModelVariant.allTelemetryVariantIDs
         )
 
         return allowedVariants.contains(normalized) ? normalized : "custom"

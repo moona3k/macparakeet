@@ -94,6 +94,34 @@ by checking exit code first: `2` = misuse, `1` = runtime, `0` = success.
 
 ## [Unreleased]
 
+### Added
+
+- Cohere Transcribe 2.0 and 2.0 Nano join 03-2026 as Cohere checkpoints.
+  `transcribe --cohere-model` and `retranscribe --cohere-model` accept
+  `app-default`, `03-2026`, `2.0-nano` or `2.0` for one run; `app-default`
+  follows the saved preference and the option is ignored for other engines.
+- `config get|set|list` includes `cohere-model` (`03-2026`, `2.0-nano`, `2.0`;
+  `set` also accepts the `models list` ids). An unset value resolves to
+  `03-2026`, or to `2.0-nano` on Macs with less than 16 GB of memory.
+- `models list|select|download|delete` include `cohere-transcribe-2-nano`
+  (about 600 MB, 8 GB memory floor) and `cohere-transcribe-2` (about 4.3 GB,
+  16 GB floor). `models select` of a Cohere id also saves `cohere-model`.
+  `models status --json` adds `cohereModelVariant`.
+- Transcription JSON from the 2.0 checkpoints carries `wordTimestamps`, so
+  speaker labels attach to words as they do for Parakeet. Their `confidence`
+  is `0` because FluidAudio 0.18.7 reports no score for them. 03-2026 output
+  is unchanged.
+- `engineVariant` for the 2.0 checkpoints is `<model>-<compute policy>`, for
+  example `2.0-nano-ane`. 03-2026 keeps `ane` or `gpu`. Readers with a closed
+  `engineVariant` enum must accept the new values.
+
+### Changed
+
+- FluidAudio moves from 0.17.7 to 0.18.7. Custom-word boosting no longer swaps
+  in a term whose similarity to the heard words is below 0.30 for one word or
+  0.50 for a phrase (FluidAudio #1152), which removes false replacements.
+  Speaker detection keeps 0.17.7's non-overlapping turns.
+
 ## [5.2.0] — 2026-11-01 (prepared for the next MacParakeet release)
 
 This version is prepared in source; publication of the app and standalone CLI

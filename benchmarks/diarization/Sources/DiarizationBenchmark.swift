@@ -65,8 +65,8 @@ struct DiarizationBenchmark: AsyncParsableCommand {
         let buildConfiguration = "release"
         #endif
         var configuration = [
-            "fluidAudioVersion": "0.17.7",
-            "fluidAudioRevision": "503b4bd1bbf7220882de39fe8ae6716aae4132da",
+            "fluidAudioVersion": "0.18.7",
+            "fluidAudioRevision": "a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb",
             "speakerConstraint": "automatic",
             "minimumSegmentSeconds": "0",
             "buildConfiguration": buildConfiguration,

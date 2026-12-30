@@ -31,6 +31,7 @@ struct SavedMeetingProcessingContext {
             speechEngine: SpeechEnginePreference.finalTranscription(defaults: defaults),
             nemotronModelVariant: SpeechEnginePreference.nemotronModelVariant(defaults: defaults),
             whisperModelVariant: SpeechEnginePreference.whisperModelVariant(defaults: defaults),
+            cohereModelVariant: SpeechEnginePreference.cohereModelVariant(defaults: defaults),
             defaults: defaults,
             customWordRepository: customWordRepo
         )

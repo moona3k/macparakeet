@@ -1151,6 +1151,10 @@ final class TelemetryServiceTests: XCTestCase {
             (NemotronModelVariant.english1120.rawValue, "english-1120ms"),
             (CohereTranscribeEngine.ComputePolicy.ane.rawValue, "ane"),
             (CohereTranscribeEngine.ComputePolicy.gpu.rawValue, "gpu"),
+            ("2.0-nano-ane", "2.0-nano-ane"),
+            ("2.0-nano-gpu", "2.0-nano-gpu"),
+            ("2.0-ane", "2.0-ane"),
+            ("2.0-gpu", "2.0-gpu"),
             ("my-custom-model", "custom"),
         ]
 

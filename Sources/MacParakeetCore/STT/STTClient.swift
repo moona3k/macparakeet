@@ -15,6 +15,7 @@ public actor STTClient: STTManaging, STTDictationPreviewTranscribing, SpeechEngi
         speechEngine: SpeechEnginePreference = .parakeet,
         nemotronModelVariant: NemotronModelVariant = SpeechEnginePreference.defaultNemotronModelVariant,
         whisperModelVariant: String = SpeechEnginePreference.defaultWhisperModelVariant,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         defaults: UserDefaults = .standard,
         customWordRepository: (any CustomWordRepositoryProtocol)? = nil,
         customVocabularyRescorer: (any CustomVocabularyRescoring)? = nil,
@@ -32,6 +33,7 @@ public actor STTClient: STTManaging, STTDictationPreviewTranscribing, SpeechEngi
             speechEngine: speechEngine,
             nemotronModelVariant: nemotronModelVariant,
             whisperModelVariant: whisperModelVariant,
+            cohereModelVariant: cohereModelVariant,
             defaults: defaults,
             customVocabularyProvider: customVocabularyProvider,
             customVocabularyRescorer: customVocabularyRescorer,
@@ -135,6 +137,13 @@ public actor STTClient: STTManaging, STTDictationPreviewTranscribing, SpeechEngi
         onProgress: (@Sendable (String) -> Void)?
     ) async throws {
         try await scheduler.setNemotronModelVariant(variant, onProgress: onProgress)
+    }
+
+    public func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
+        try await scheduler.setCohereModelVariant(variant, onProgress: onProgress)
     }
 
     public func engineSwitchAvailability() async -> SpeechEngineSwitchAvailability {

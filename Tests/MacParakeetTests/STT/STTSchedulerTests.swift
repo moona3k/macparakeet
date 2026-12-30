@@ -1562,6 +1562,7 @@ private actor MockSTTRuntime: STTRuntimeProtocol {
     private(set) var usedSpeechEngineProgressOverload = false
     private(set) var parakeetModelVariantSwitches: [ParakeetModelVariant] = []
     private(set) var nemotronModelVariantSwitches: [NemotronModelVariant] = []
+    private(set) var cohereModelVariantSwitches: [CohereModelVariant] = []
     private var selection = SpeechEngineSelection(engine: .parakeet)
     private var capabilities = SpeechEngineCapabilityRegistry.capabilities(for: .parakeet(.v3))
     private var ready = false
@@ -1931,6 +1932,18 @@ private actor MockSTTRuntime: STTRuntimeProtocol {
         updateSelection(
             SpeechEngineSelection(engine: .parakeet),
             capabilities: SpeechEngineCapabilityRegistry.capabilities(for: .parakeet(variant))
+        )
+    }
+
+    func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
+        cohereModelVariantSwitches.append(variant)
+        onProgress?("Mock loading \(variant.modelName)")
+        updateSelection(
+            SpeechEngineSelection(engine: .cohere),
+            capabilities: SpeechEngineCapabilityRegistry.capabilities(for: .cohere(variant))
         )
     }
 

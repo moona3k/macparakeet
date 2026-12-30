@@ -45,6 +45,8 @@ public actor MockSTTClient: STTClientProtocol, STTDictationPreviewTranscribing, 
     public var parakeetModelVariantSwitchError: Error?
     public var nemotronModelVariantSwitches: [NemotronModelVariant] = []
     public var nemotronModelVariantSwitchError: Error?
+    public var cohereModelVariantSwitches: [CohereModelVariant] = []
+    public var cohereModelVariantSwitchError: Error?
     public var liveBeginError: Error?
     public var liveAppendError: Error?
     public var liveFinishError: Error?
@@ -617,6 +619,21 @@ public actor MockSTTClient: STTClientProtocol, STTDictationPreviewTranscribing, 
             throw nemotronModelVariantSwitchError
         }
         ready = true
+    }
+
+    public func setCohereModelVariantSwitchError(_ error: Error?) {
+        cohereModelVariantSwitchError = error
+    }
+
+    public func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
+        cohereModelVariantSwitches.append(variant)
+        onProgress?("Preparing \(variant.modelName)...")
+        if let cohereModelVariantSwitchError {
+            throw cohereModelVariantSwitchError
+        }
     }
 
     public func clearModelCache() async {

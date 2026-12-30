@@ -131,10 +131,10 @@ final class ModelLifecycleCommandTests: XCTestCase {
             isParakeetModelCached: { $0 == .v3 },
             isNemotronModelDownloaded: { $0 == .multilingual1120 },
             isWhisperModelDownloaded: { $0 == "large-v3-v20240930_turbo_632MB" },
-            isCohereModelDownloaded: { false }
+            isCohereModelDownloaded: { _ in false }
         )
 
-        XCTAssertEqual(models.count, 8)
+        XCTAssertEqual(models.count, 10)
         XCTAssertEqual(
             models[0],
             SelectableSpeechModel(
@@ -211,9 +211,9 @@ final class ModelLifecycleCommandTests: XCTestCase {
             models[6],
             SelectableSpeechModel(
                 id: "cohere-transcribe",
-                name: "Cohere Transcribe",
+                name: "Cohere Transcribe 03-2026",
                 engine: "cohere",
-                variant: nil,
+                variant: "03-2026",
                 size: "~2.1 GB",
                 installed: false,
                 selected: false,
@@ -221,6 +221,30 @@ final class ModelLifecycleCommandTests: XCTestCase {
             ))
         XCTAssertEqual(
             models[7],
+            SelectableSpeechModel(
+                id: "cohere-transcribe-2-nano",
+                name: "Cohere Transcribe 2.0 Nano",
+                engine: "cohere",
+                variant: "2.0-nano",
+                size: "~600 MB",
+                installed: false,
+                selected: false,
+                language: "en"
+            ))
+        XCTAssertEqual(
+            models[8],
+            SelectableSpeechModel(
+                id: "cohere-transcribe-2",
+                name: "Cohere Transcribe 2.0",
+                engine: "cohere",
+                variant: "2.0",
+                size: "~4.3 GB",
+                installed: false,
+                selected: false,
+                language: "en"
+            ))
+        XCTAssertEqual(
+            models[9],
             SelectableSpeechModel(
                 id: "whisper-large-v3-v20240930-turbo-632MB",
                 name: "Whisper Large v3 Turbo",
@@ -265,7 +289,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
             XCTAssertEqual(model.size, lifecycle.approximateDownloadSize)
         }
 
-        let cohereLifecycle = SpeechEngineCapabilityRegistry.capabilities(for: .cohere).modelLifecycle
+        let cohereLifecycle = SpeechEngineCapabilityRegistry.capabilities(for: SpeechEngineVariantKey.cohere(.march2026)).modelLifecycle
         let cohere = try XCTUnwrap(modelsByID["cohere-transcribe"])
         XCTAssertEqual(cohere.name, cohereLifecycle.modelName)
         XCTAssertEqual(cohere.variant, cohereLifecycle.variantID)
@@ -285,7 +309,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
             isParakeetModelCached: { _ in true },
             isNemotronModelDownloaded: { _ in false },
             isWhisperModelDownloaded: { _ in false },
-            isCohereModelDownloaded: { false }
+            isCohereModelDownloaded: { _ in false }
         )
 
         let v3 = try XCTUnwrap(models.first { $0.id == "parakeet-v3" })
@@ -307,7 +331,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
             isParakeetModelCached: { _ in false },
             isNemotronModelDownloaded: { _ in true },
             isWhisperModelDownloaded: { _ in false },
-            isCohereModelDownloaded: { false }
+            isCohereModelDownloaded: { _ in false }
         )
 
         let multilingual = try XCTUnwrap(models.first { $0.id == "nemotron-multilingual-1120ms" })
@@ -412,15 +436,31 @@ final class ModelLifecycleCommandTests: XCTestCase {
         )
         XCTAssertEqual(
             try resolveSelectableSpeechModel("cohere", defaults: defaults),
-            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil)
+            SelectableSpeechModelSelection(
+                engine: .cohere,
+                whisperVariant: nil,
+                cohereVariant: SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+            )
         )
         XCTAssertEqual(
             try resolveSelectableSpeechModel("cohere-transcribe", defaults: defaults),
-            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil)
+            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .march2026)
         )
         XCTAssertEqual(
             try resolveSelectableSpeechModel("cohere-transcribe-03-2026", defaults: defaults),
-            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil)
+            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .march2026)
+        )
+        XCTAssertEqual(
+            try resolveSelectableSpeechModel("cohere-transcribe-2-nano", defaults: defaults),
+            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .transcribe2Nano)
+        )
+        XCTAssertEqual(
+            try resolveSelectableSpeechModel("cohere-transcribe-2", defaults: defaults),
+            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .transcribe2)
+        )
+        XCTAssertEqual(
+            try resolveSelectableSpeechModel("cohere:2.0-nano", defaults: defaults),
+            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .transcribe2Nano)
         )
         // Bare "nemotron" follows the persisted variant; `models select` then
         // re-persists both the engine and that variant.
@@ -493,13 +533,13 @@ final class ModelLifecycleCommandTests: XCTestCase {
         XCTAssertEqual(select.id, modelID)
         XCTAssertEqual(
             try resolveSelectableSpeechModel(select.id),
-            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil)
+            SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .march2026)
         )
 
         let delete = try ModelsCommand.Delete.parse([modelID, "--force"])
         XCTAssertEqual(delete.id, modelID)
         XCTAssertTrue(delete.force)
-        XCTAssertEqual(try resolveModelDeletionTarget(delete.id).kind, .cohere)
+        XCTAssertEqual(try resolveModelDeletionTarget(delete.id).kind, .cohere(.march2026))
     }
 
     func testNemotronModelLifecycleSubcommandsParseCanonicalModelID() throws {
@@ -589,7 +629,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                     return false
                 },
                 isWhisperModelDownloaded: { _ in true },
-                isCohereModelDownloaded: { true }
+                isCohereModelDownloaded: { _ in true }
             )
         ) { error in
             XCTAssertTrue(error is ValidationError)
@@ -621,7 +661,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                     return true
                 },
                 isWhisperModelDownloaded: { _ in false },
-                isCohereModelDownloaded: { false }
+                isCohereModelDownloaded: { _ in false }
             )
         )
     }
@@ -631,7 +671,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
 
-        let selection = SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil)
+        let selection = SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .march2026)
 
         XCTAssertThrowsError(
             try validateSelectableSpeechModelDownload(
@@ -639,7 +679,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 defaults: defaults,
                 isNemotronModelDownloaded: { _, _ in true },
                 isWhisperModelDownloaded: { _ in true },
-                isCohereModelDownloaded: { false },
+                isCohereModelDownloaded: { _ in false },
                 physicalMemoryBytes: 32 * 1024 * 1024 * 1024
             )
         ) { error in
@@ -655,11 +695,11 @@ final class ModelLifecycleCommandTests: XCTestCase {
 
         XCTAssertThrowsError(
             try validateSelectableSpeechModelDownload(
-                SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil),
+                SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .march2026),
                 defaults: defaults,
                 isNemotronModelDownloaded: { _, _ in true },
                 isWhisperModelDownloaded: { _ in true },
-                isCohereModelDownloaded: { true },
+                isCohereModelDownloaded: { _ in true },
                 physicalMemoryBytes: 8 * 1024 * 1024 * 1024
             )
         ) { error in
@@ -675,11 +715,11 @@ final class ModelLifecycleCommandTests: XCTestCase {
 
         XCTAssertNoThrow(
             try validateSelectableSpeechModelDownload(
-                SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil),
+                SelectableSpeechModelSelection(engine: .cohere, whisperVariant: nil, cohereVariant: .march2026),
                 defaults: defaults,
                 isNemotronModelDownloaded: { _, _ in false },
                 isWhisperModelDownloaded: { _ in false },
-                isCohereModelDownloaded: { true },
+                isCohereModelDownloaded: { _ in true },
                 physicalMemoryBytes: 32 * 1024 * 1024 * 1024
             )
         )
@@ -719,7 +759,11 @@ final class ModelLifecycleCommandTests: XCTestCase {
         )
         XCTAssertEqual(
             try resolveModelDeletionTarget("cohere-transcribe", defaults: defaults).kind,
-            .cohere
+            .cohere(.march2026)
+        )
+        XCTAssertEqual(
+            try resolveModelDeletionTarget("cohere-transcribe-2-nano", defaults: defaults).kind,
+            .cohere(.transcribe2Nano)
         )
     }
 
@@ -748,7 +792,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
         )
         XCTAssertFalse(
             isModelInUse(.init(kind: .nemotron(.multilingual1120), displayName: "nemotron"), defaults: defaults))
-        XCTAssertFalse(isModelInUse(.init(kind: .cohere, displayName: "cohere"), defaults: defaults))
+        XCTAssertFalse(isModelInUse(.init(kind: .cohere(.march2026), displayName: "cohere"), defaults: defaults))
     }
 
     func testIsModelInUseProtectsWhisperAndConfiguredParakeetWhenWhisperActive() throws {
@@ -783,15 +827,18 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 defaults: defaults
             )
         )
-        XCTAssertFalse(isModelInUse(.init(kind: .cohere, displayName: "cohere"), defaults: defaults))
+        XCTAssertFalse(isModelInUse(.init(kind: .cohere(.march2026), displayName: "cohere"), defaults: defaults))
     }
 
     func testIsModelInUseProtectsCohereWhenCohereActive() throws {
         let (defaults, _) = try makeDeleteDefaults()
 
         SpeechEnginePreference.cohere.save(to: defaults)
+        SpeechEnginePreference.saveCohereModelVariant(.march2026, defaults: defaults)
 
-        XCTAssertTrue(isModelInUse(.init(kind: .cohere, displayName: "cohere"), defaults: defaults))
+        XCTAssertTrue(isModelInUse(.init(kind: .cohere(.march2026), displayName: "cohere"), defaults: defaults))
+        // Only the persisted checkpoint is protected; other downloads can go.
+        XCTAssertFalse(isModelInUse(.init(kind: .cohere(.transcribe2Nano), displayName: "nano"), defaults: defaults))
         // The configured Parakeet build is also protected: it is what Parakeet
         // would load if the user switches back from Cohere.
         XCTAssertTrue(isModelInUse(.init(kind: .parakeet(.v3), displayName: "v3"), defaults: defaults))
@@ -928,7 +975,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
             isNemotronModelDownloaded: { $0 == .multilingual1120 },
             whisperModelVariant: "large-v3-v20240930_turbo_632MB",
             isWhisperModelDownloaded: { $0 == "large-v3-v20240930_turbo_632MB" },
-            isCohereModelDownloaded: { false }
+            isCohereModelDownloaded: { _ in false }
         )
 
         XCTAssertEqual(
@@ -945,6 +992,7 @@ final class ModelLifecycleCommandTests: XCTestCase {
                 nemotronModelDownloaded: true,
                 whisperModelVariant: "large-v3-v20240930_turbo_632MB",
                 whisperModelDownloaded: true,
+                cohereModelVariant: .march2026,
                 cohereModelDownloaded: false
             )
         )

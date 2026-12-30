@@ -168,6 +168,7 @@ final class AppEnvironment {
             speechEngine: SpeechEnginePreference.current(),
             nemotronModelVariant: SpeechEnginePreference.nemotronModelVariant(),
             whisperModelVariant: SpeechEnginePreference.whisperModelVariant(),
+            cohereModelVariant: SpeechEnginePreference.cohereModelVariant(),
             customVocabularyProvider: RepositoryCustomVocabularyBoostingTermProvider(repository: customWordRepo),
             customVocabularyRecognitionBoostingEnabled: { [runtimePreferences] in
                 runtimePreferences.customVocabularyRecognitionBoostingEnabled

@@ -153,6 +153,9 @@ struct RetranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding 
     @Option(name: .long, help: "Nemotron Beta build: app-default, multilingual-1120ms, english-1120ms. Ignored for Parakeet, Cohere, and Whisper.")
     var nemotronModel: TranscribeNemotronModel = .appDefault
 
+    @Option(name: .long, help: "Cohere model: app-default, 03-2026, 2.0-nano, 2.0. Ignored for Parakeet, Nemotron, and Whisper. 2.0-nano and 2.0 return word timestamps.")
+    var cohereModel: TranscribeCohereModel = .appDefault
+
     @Option(name: .long, help: "Speaker detection for saved transcriptions/meetings: app-default, on, off.")
     var speakerDetection: SpeakerDetectionOption = .appDefault
 
@@ -223,18 +226,24 @@ struct RetranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding 
 
             let storedSpeechEngine = defaults.string(forKey: SpeechEnginePreference.defaultsKey)
             let physicalMemoryBytes = ProcessInfo.processInfo.physicalMemory
+            let cohereVariant = TranscribeCommand.resolveCohereModelVariant(
+                cohereModel,
+                storedVariant: SpeechEnginePreference.cohereModelVariant(defaults: defaults)
+            )
             let speechEngine = resolveSpeechEngine(
                 defaults: defaults,
                 storedEngine: storedSpeechEngine,
+                cohereModelVariant: cohereVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             )
             if TranscribeCommand.shouldFallbackCohereAppDefaultToParakeet(
                 requestedEngine: engine,
                 storedEngine: storedSpeechEngine,
+                cohereModelVariant: cohereVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             ) {
-                let status = SpeechEngineCapabilityRegistry.memoryRequirementStatus(
-                    for: .cohere,
+                let status = TranscribeCommand.cohereMemoryRequirementStatus(
+                    cohereVariant,
                     physicalMemoryBytes: physicalMemoryBytes
                 )
                 printErr(
@@ -243,6 +252,7 @@ struct RetranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding 
             }
             try TranscribeCommand.validateSpeechEngineMemoryRequirement(
                 speechEngine,
+                cohereModelVariant: cohereVariant,
                 physicalMemoryBytes: physicalMemoryBytes
             )
             try TranscribeCommand.validateCohereLanguageOverride(language, speechEngine: speechEngine)
@@ -264,6 +274,7 @@ struct RetranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding 
                 parakeetModelVariant: parakeetVariant,
                 speechEngine: speechEngine.engine,
                 nemotronModelVariant: nemotronVariant,
+                cohereModelVariant: cohereVariant,
                 defaults: defaults,
                 customWordRepository: customWordRepo
             )
@@ -325,6 +336,7 @@ struct RetranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding 
     private func resolveSpeechEngine(
         defaults: UserDefaults,
         storedEngine: String? = nil,
+        cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> SpeechEngineSelection {
         TranscribeCommand.resolveSpeechEngine(
@@ -334,6 +346,7 @@ struct RetranscribeCommand: AsyncParsableCommand, CLITelemetryMetadataProviding 
             storedNemotronLanguage: SpeechEnginePreference.nemotronDefaultLanguage(defaults: defaults),
             storedCohereLanguage: SpeechEnginePreference.cohereDefaultLanguage(defaults: defaults),
             explicitLanguage: language,
+            cohereModelVariant: cohereModelVariant,
             physicalMemoryBytes: physicalMemoryBytes
         )
     }

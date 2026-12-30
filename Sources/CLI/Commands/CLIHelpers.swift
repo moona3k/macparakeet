@@ -46,10 +46,12 @@ func makeSharedLLMService(
 
 func validateCLISpeechEngineMemoryRequirement(
     for engine: SpeechEnginePreference,
+    cohereModelVariant: CohereModelVariant = SpeechEnginePreference.defaultCohereModelVariant,
     physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
 ) throws {
     guard let status = SpeechEngineCapabilityRegistry.memoryRequirementStatus(
         for: engine,
+        cohereModelVariant: cohereModelVariant,
         physicalMemoryBytes: physicalMemoryBytes
     ), !status.isSatisfied else {
         return

@@ -270,7 +270,7 @@ final class CohereTranscribeEngineTests: XCTestCase {
             guard case STTError.engineStartFailed(let reason) = error else {
                 return XCTFail("Expected engineStartFailed, got \(error)")
             }
-            XCTAssertTrue(reason.contains("Cohere Transcribe is not downloaded"))
+            XCTAssertTrue(reason.contains("Cohere Transcribe 03-2026 is not downloaded"), reason)
             XCTAssertTrue(reason.contains("models download cohere-transcribe"))
         }
     }

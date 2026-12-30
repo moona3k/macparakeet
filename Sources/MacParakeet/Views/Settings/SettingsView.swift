@@ -111,6 +111,10 @@ struct SettingsView: View {
     /// Which downloaded model a destructive confirmation is pending for. Drives
     /// the shared delete-confirmation alert on the Engine tab.
     @State private var pendingModelDeletion: PendingModelDeletion?
+    /// Set when the Cohere tile is tapped before its model is downloaded, so
+    /// the Cohere Model card appears and the user can pick a checkpoint
+    /// before the first download.
+    @State private var cohereModelSetupRequested = false
     @State private var pendingMeetingAudioRetention: PendingMeetingAudioRetention?
     @State private var coherePolicyRelaunchInFlight = false
     @State private var showVoiceProfiles = false
@@ -423,7 +427,9 @@ struct SettingsView: View {
     ///    multilingual `v3`, English-only `v2`, or Unified)
     /// 3. `engineNemotronModelCard` — which Nemotron build? (Nemotron only —
     ///    multilingual vs English-only)
-    /// 4. `engineCohereModelCard` — GPU vs Neural Engine? (Cohere only)
+    /// 4. `engineCohereVariantCard` — which Cohere checkpoint? (Cohere only,
+    ///    or after a Cohere tile tap before any download), then
+    ///    `engineCohereModelCard` — GPU vs Neural Engine? (Cohere only)
     /// 5. `engineLanguageCard` — which language? (Whisper only in Settings)
     /// 6. `enginesModelsCard` — what's the local model state?
     ///
@@ -434,6 +440,7 @@ struct SettingsView: View {
             engineSelectorCard.id("engine.selector")
             engineParakeetModelCard.id("engine.parakeetModel")
             engineNemotronModelCard.id("engine.nemotronModel")
+            engineCohereVariantCard.id("engine.cohereVariant")
             engineCohereModelCard.id("engine.cohereModel")
             engineLanguageCard.id("engine.language")
             enginesModelsCard.id("engine.models")
@@ -480,14 +487,14 @@ struct SettingsView: View {
         case parakeet(ParakeetModelVariant)
         case nemotron(NemotronModelVariant)
         case whisper
-        case cohere
+        case cohere(CohereModelVariant)
 
         var id: String {
             switch self {
             case .parakeet(let variant): "parakeet-\(variant.rawValue)"
             case .nemotron(let variant): "nemotron-\(variant.rawValue)"
             case .whisper: "whisper"
-            case .cohere: "cohere"
+            case .cohere(let variant): "cohere-\(variant.rawValue)"
             }
         }
     }
@@ -520,7 +527,11 @@ struct SettingsView: View {
     }
 
     private var cohereModelLifecycle: SpeechEngineModelLifecycle {
-        modelLifecycle(for: .cohere)
+        cohereModelLifecycle(for: viewModel.engine.cohereModelVariant)
+    }
+
+    private func cohereModelLifecycle(for variant: CohereModelVariant) -> SpeechEngineModelLifecycle {
+        modelLifecycle(for: .cohere(variant))
     }
 
     private func approximateDownloadSize(
@@ -559,7 +570,7 @@ struct SettingsView: View {
         case .parakeet(let variant): "Delete \(parakeetModelLifecycle(for: variant).modelName)?"
         case .nemotron(let variant): "Delete \(nemotronModelLifecycle(for: variant).modelName)?"
         case .whisper: "Delete the Whisper model?"
-        case .cohere: "Delete \(cohereModelLifecycle.modelName)?"
+        case .cohere(let variant): "Delete \(cohereModelLifecycle(for: variant).modelName)?"
         case nil: "Delete this model?"
         }
     }
@@ -576,9 +587,9 @@ struct SettingsView: View {
             return "This frees \(size). You can download \(lifecycle.modelName) again at any time."
         case .whisper:
             return "This removes the configured Whisper model download from this Mac. You can download it again at any time."
-        case .cohere:
-            let lifecycle = cohereModelLifecycle
-            let size = sentenceDownloadSize(for: lifecycle, fallback: "about 2.1 GB")
+        case .cohere(let variant):
+            let lifecycle = cohereModelLifecycle(for: variant)
+            let size = sentenceDownloadSize(for: lifecycle, fallback: variant.approximateDownloadSize)
             return "This frees \(size). You can download \(lifecycle.modelName) again at any time."
         }
     }
@@ -599,8 +610,8 @@ struct SettingsView: View {
                 viewModel.engine.deleteNemotronVariant(variant)
             case .whisper:
                 viewModel.engine.deleteWhisperModel()
-            case .cohere:
-                viewModel.engine.deleteCohereModel()
+            case .cohere(let variant):
+                viewModel.engine.deleteCohereVariant(variant)
             }
         }
     }
@@ -624,7 +635,10 @@ struct SettingsView: View {
         case .parakeet:
             return "Switching back to Parakeet reloads the speech engine. Dictation, file transcription, and meetings pause until the switch finishes."
         case .cohere:
-            return "Cohere is a local batch engine. It records first and transcribes after you stop, with no live preview, word timestamps, speaker labels, or auto language detection. Dictation, file transcription, and meetings pause until the switch finishes."
+            let output = viewModel.engine.cohereModelVariant.providesWordTimestamps
+                ? "with word timestamps and speaker labels but no live preview or auto language detection"
+                : "with no live preview, word timestamps, speaker labels, or auto language detection"
+            return "\(viewModel.engine.cohereModelVariant.modelName) is a local batch engine. It records first and transcribes after you stop, \(output). Dictation, file transcription, and meetings pause until the switch finishes."
         }
     }
 
@@ -2520,13 +2534,13 @@ struct SettingsView: View {
         EngineOptionTile(
             icon: "waveform",
             name: "Cohere",
-            tagline: "Local batch plain text",
+            tagline: "Local batch transcripts",
             strengths: [
                 "Local record-then-transcribe",
-                "Plain text with set language",
+                "Word timestamps on 2.0 models",
                 "No dictation or meeting preview",
             ],
-            helpText: "Choose Cohere when a local batch plain-text transcript is enough and you can set the language. It has no live preview, word timestamps, speaker labels, or auto language detection.",
+            helpText: "Choose Cohere when a local batch transcript is enough and you can set the language. The 2.0 models add word timestamps and speaker labels; 03-2026 is plain text. None has live preview or auto language detection.",
             modelStatus: displayedCohereModelStatus,
             isSelected: viewModel.engine.speechEnginePreference == .cohere,
             isBusy: viewModel.engine.speechEngineSwitching,
@@ -2894,6 +2908,166 @@ struct SettingsView: View {
         }
     }
 
+    /// Which Cohere checkpoint Cohere loads. Shown while a route uses Cohere,
+    /// and after a Cohere tile tap before any download so the first download
+    /// can be a checkpoint other than the default. Unlike the Parakeet and
+    /// Nemotron pickers, a row never downloads on selection: each
+    /// not-downloaded row has its own Download button, and while a route uses
+    /// Cohere only downloaded checkpoints can be selected.
+    @ViewBuilder
+    private var engineCohereVariantCard: some View {
+        if AppFeatures.cohereEngineEnabled,
+           viewModel.engine.usesSpeechEngine(.cohere) || cohereModelSetupRequested {
+            SettingsCard(
+                title: "Cohere Model",
+                subtitle: engineModelSubtitle(
+                    "The 2.0 models add word timestamps and speaker labels. Nano is the smallest. 03-2026 is the original model, without timestamps.",
+                    for: .cohere
+                ),
+                icon: "character.book.closed"
+            ) {
+                VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
+                    ForEach(Array(CohereModelVariant.allCases.enumerated()), id: \.element) { index, variant in
+                        if index > 0 { Divider() }
+                        cohereModelOptionRow(variant)
+                    }
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+
+    private func cohereModelOptionRow(_ variant: CohereModelVariant) -> some View {
+        let engine = viewModel.engine
+        let isSelected = engine.cohereModelVariant == variant
+        let isDownloaded = engine.downloadedCohereVariants.contains(variant)
+        let isDownloadingThis = engine.cohereDownloading && engine.cohereDownloadingVariant == variant
+        let fitsMemory = engine.cohereMeetsMemoryRequirement(for: variant)
+        let lifecycle = cohereModelLifecycle(for: variant)
+        let modelName = lifecycle.modelName
+        let downloadSize = approximateDownloadSize(for: lifecycle, fallback: variant.approximateDownloadSize)
+        // While a route uses Cohere, selecting reloads it, so the target must
+        // already be on disk; otherwise selecting only saves the choice.
+        let canSelect = fitsMemory && (isDownloaded || !engine.usesSpeechEngine(.cohere))
+        // The selected checkpoint is protected while a route uses Cohere.
+        let canDelete = isDownloaded && !(isSelected && engine.usesSpeechEngine(.cohere))
+        let actionsDisabled = engine.speechEngineSwitching || engine.cohereDeleting
+        let statusLabel: String
+        if !fitsMemory {
+            statusLabel = EngineSettingsViewModel.cohereInsufficientMemoryMessage(for: variant)
+        } else if isDownloadingThis {
+            statusLabel = engine.cohereDownloadDetail ?? "Downloading."
+        } else if isDownloaded {
+            statusLabel = "Downloaded."
+        } else {
+            statusLabel = "\(downloadSize), not downloaded."
+        }
+
+        return HStack(alignment: .top, spacing: DesignSystem.Spacing.sm) {
+            Button {
+                selectCohereModelVariant(variant)
+            } label: {
+                HStack(alignment: .top, spacing: DesignSystem.Spacing.md) {
+                    Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(isSelected ? DesignSystem.Colors.accent : DesignSystem.Colors.textSecondary)
+                        .accessibilityHidden(true)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: DesignSystem.Spacing.sm) {
+                            Text(modelName)
+                                .font(DesignSystem.Typography.body.weight(.medium))
+                                .foregroundStyle(DesignSystem.Colors.textPrimary)
+                            cohereVariantStatusBadge(
+                                isDownloaded: isDownloaded,
+                                isDownloading: isDownloadingThis,
+                                fitsMemory: fitsMemory,
+                                size: downloadSize
+                            )
+                        }
+                        Text(fitsMemory ? variant.coverageSummary : statusLabel)
+                            .font(DesignSystem.Typography.caption)
+                            .foregroundStyle(DesignSystem.Colors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, DesignSystem.Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(actionsDisabled || !canSelect)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(modelName). \(variant.coverageSummary) \(statusLabel)")
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+
+            if isDownloadingThis {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                    .accessibilityLabel("Downloading \(modelName)")
+            } else if !isDownloaded, fitsMemory {
+                Button("Download") {
+                    viewModel.engine.downloadCohereModel(variant: variant)
+                }
+                .parakeetAction(.secondary)
+                .help("Download \(modelName) (\(downloadSize)).")
+                .disabled(actionsDisabled || engine.cohereDownloading)
+            } else if canDelete {
+                ModelDeleteIconButton(
+                    helpText: "Remove this Cohere model to free \(downloadSize).",
+                    accessibilityLabel: "Delete \(modelName) download"
+                ) {
+                    pendingModelDeletion = .cohere(variant)
+                }
+                .padding(.top, 1)
+                .disabled(actionsDisabled || engine.cohereDownloading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cohereVariantStatusBadge(
+        isDownloaded: Bool,
+        isDownloading: Bool,
+        fitsMemory: Bool,
+        size: String
+    ) -> some View {
+        if isDownloaded {
+            modelVariantStatusBadge(isDownloaded: true, size: size)
+        } else if isDownloading {
+            Text("Downloading")
+                .font(DesignSystem.Typography.micro.weight(.medium))
+                .foregroundStyle(DesignSystem.Colors.textSecondary)
+        } else if fitsMemory {
+            Text(size)
+                .font(DesignSystem.Typography.micro.weight(.medium))
+                .foregroundStyle(DesignSystem.Colors.textSecondary)
+        } else {
+            Text("Not supported on this Mac")
+                .font(DesignSystem.Typography.micro.weight(.medium))
+                .foregroundStyle(DesignSystem.Colors.textSecondary)
+        }
+    }
+
+    /// Mirrors `selectNemotronModelVariant`; the VM setter
+    /// (`applyCohereModelVariantChange`) drives the reload and persistence.
+    private func selectCohereModelVariant(_ variant: CohereModelVariant) {
+        guard viewModel.engine.cohereModelVariant != variant,
+              !viewModel.engine.speechEngineSwitching else { return }
+        Task { @MainActor in
+            let availability = await viewModel.engine.refreshSpeechEngineSwitchAvailabilityNow()
+            guard availability == .available else {
+                viewModel.engine.speechEngineError = EngineSettingsViewModel.speechEngineSwitchUnavailableMessage(for: availability)
+                return
+            }
+            withAnimation(DesignSystem.Animation.contentSwap) {
+                viewModel.engine.cohereModelVariant = variant
+            }
+        }
+    }
+
     /// Cohere-only contextual card: where Cohere runs its model. The choice takes
     /// effect the next time Cohere loads (the engine captures the policy at
     /// construction), so the copy says so rather than implying an instant switch.
@@ -3128,6 +3302,9 @@ struct SettingsView: View {
         if viewModel.engine.isNemotronVariantSwitch {
             return "Updating Nemotron model"
         }
+        if viewModel.engine.isCohereVariantSwitch {
+            return "Updating Cohere model"
+        }
         let target = currentSpeechEngineSwitchTarget
         switch target {
         case .parakeet:
@@ -3163,7 +3340,7 @@ struct SettingsView: View {
     private func engineSwitchUnavailableReason(for engine: SpeechEnginePreference) -> String? {
         guard viewModel.engine.speechEnginePreference != engine else { return nil }
         if engine == .cohere, !viewModel.engine.cohereMeetsMemoryRequirement {
-            return EngineSettingsViewModel.cohereInsufficientMemoryMessage
+            return viewModel.engine.selectedCohereInsufficientMemoryMessage
         }
         return viewModel.engine.speechEngineSwitchUnavailableMessage
     }
@@ -3221,7 +3398,8 @@ struct SettingsView: View {
               currentSpeechEngineSwitchTarget == .cohere else {
             return viewModel.engine.cohereModelStatusDetail
         }
-        return viewModel.engine.speechEngineSwitchDetail ?? "Loading Cohere with Core ML..."
+        return viewModel.engine.speechEngineSwitchDetail
+            ?? "Loading \(viewModel.engine.cohereModelVariant.modelName) with Core ML..."
     }
 
     private var displayedNemotronModelStatusDetail: String {
@@ -3362,8 +3540,12 @@ struct SettingsView: View {
         }
         switch viewModel.engine.cohereModelStatus {
         case .notDownloaded:
-            let size = sentenceStartDownloadSize(for: cohereModelLifecycle, fallback: "About 2.1 GB")
-            return (.download, "\(size) · local batch transcripts, no preview or timestamps")
+            let variant = viewModel.engine.cohereModelVariant
+            let size = sentenceStartDownloadSize(for: cohereModelLifecycle, fallback: variant.approximateDownloadSize)
+            let output = variant.providesWordTimestamps
+                ? "local batch transcripts with word timestamps, no preview"
+                : "local batch transcripts, no preview or timestamps"
+            return (.download, "\(size) · \(output)")
         case .repairing:
             return (.downloading, viewModel.engine.cohereModelStatusDetail)
         case .failed:
@@ -3419,13 +3601,16 @@ struct SettingsView: View {
         case .ready, .notLoaded:
             selectEngine(.cohere)
         case .notDownloaded:
-            viewModel.engine.speechEngineError = "Download Cohere Transcribe from Local Models below before switching engines."
+            withAnimation(DesignSystem.Animation.contentSwap) {
+                cohereModelSetupRequested = true
+            }
+            viewModel.engine.speechEngineError = "Choose a Cohere model below and download it before switching engines."
         case .repairing:
-            viewModel.engine.speechEngineError = "Cohere Transcribe is downloading — switch engines once it finishes."
+            viewModel.engine.speechEngineError = "\(viewModel.engine.cohereModelVariant.modelName) is downloading \u{2014} switch engines once it finishes."
         case .preparing:
-            viewModel.engine.speechEngineError = "Cohere is preparing for this Mac — switch engines once it finishes."
+            viewModel.engine.speechEngineError = "Cohere is preparing for this Mac \u{2014} switch engines once it finishes."
         case .failed:
-            viewModel.engine.speechEngineError = "Cohere Transcribe failed to load — retry below."
+            viewModel.engine.speechEngineError = "\(viewModel.engine.cohereModelVariant.modelName) failed to load \u{2014} retry below."
         case .checking, .unknown:
             selectEngine(.cohere)
         }
@@ -3529,7 +3714,7 @@ struct SettingsView: View {
             return ModelRowAction(
                 label: "Download",
                 isProminent: true,
-                help: "Download Cohere Transcribe for local speech recognition."
+                help: "Download \(viewModel.engine.cohereModelVariant.modelName) for local speech recognition."
             ) {
                 viewModel.engine.downloadCohereModel()
             }
@@ -3537,7 +3722,7 @@ struct SettingsView: View {
             return ModelRowAction(
                 label: "Retry",
                 isProminent: true,
-                help: "Try downloading Cohere Transcribe again."
+                help: "Try downloading \(viewModel.engine.cohereModelVariant.modelName) again."
             ) {
                 viewModel.engine.downloadCohereModel()
             }
@@ -3612,7 +3797,7 @@ struct SettingsView: View {
             actions.append(ModelRowAction(
                 label: "Repair…",
                 isProminent: false,
-                help: "Re-check Cohere Transcribe files and re-download any missing model assets."
+                help: "Re-check \(viewModel.engine.cohereModelVariant.modelName) files and re-download any missing model assets."
             ) {
                 viewModel.engine.downloadCohereModel()
             })
@@ -3627,9 +3812,9 @@ struct SettingsView: View {
                 label: "Delete download…",
                 isProminent: false,
                 isDestructive: true,
-                help: "Remove the Cohere Transcribe download from this Mac."
+                help: "Remove the \(viewModel.engine.cohereModelVariant.modelName) download from this Mac."
             ) {
-                pendingModelDeletion = .cohere
+                pendingModelDeletion = .cohere(viewModel.engine.cohereModelVariant)
             })
         }
         return actions

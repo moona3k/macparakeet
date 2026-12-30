@@ -135,6 +135,13 @@ public protocol SpeechEngineSwitching: Sendable {
         _ variant: NemotronModelVariant,
         onProgress: (@Sendable (String) -> Void)?
     ) async throws
+    /// Switches the Cohere checkpoint (03-2026, 2.0 Nano, 2.0). Never
+    /// downloads: the target must already be cached; see
+    /// ``STTRuntime/setCohereModelVariant(_:onProgress:)``.
+    func setCohereModelVariant(
+        _ variant: CohereModelVariant,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws
 }
 
 public enum SpeechEngineSwitchAvailability: Sendable, Equatable {

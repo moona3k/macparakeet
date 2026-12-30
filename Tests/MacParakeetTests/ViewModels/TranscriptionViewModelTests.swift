@@ -4071,6 +4071,7 @@ final class TranscriptionViewModelTests: XCTestCase {
             SpeechEnginePreference.defaultWhisperModelVariant,
             defaults: defaults
         )
+        SpeechEnginePreference.saveCohereModelVariant(.transcribe2Nano, defaults: defaults)
         viewModel = TranscriptionViewModel(
             defaults: defaults,
             isWhisperModelDownloaded: { true },
@@ -4117,8 +4118,10 @@ final class TranscriptionViewModelTests: XCTestCase {
         )
         XCTAssertEqual(
             cohere.capabilities,
-            SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+            SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.transcribe2Nano))
         )
+        XCTAssertEqual(option.cohereVariant, .transcribe2Nano)
+        XCTAssertTrue(option.producesWordTimestamps(cohere.selection))
         XCTAssertEqual(
             option.producesWordTimestamps(parakeet.selection),
             parakeet.capabilities.providesWordTimestamps
@@ -4135,9 +4138,12 @@ final class TranscriptionViewModelTests: XCTestCase {
             option.producesWordTimestamps(cohere.selection),
             cohere.capabilities.providesWordTimestamps
         )
+        // Cohere is the transcript's engine, so it is listed first, and Nano
+        // emits word timestamps, so a timestamped rerun can stay on Cohere.
+        // The 03-2026 case, which skips Cohere, is covered below.
         XCTAssertEqual(
             option.firstTimestampCapableChoice?.selection.engine,
-            .parakeet
+            .cohere
         )
     }
 
@@ -4147,6 +4153,7 @@ final class TranscriptionViewModelTests: XCTestCase {
         let suiteName = makeIsolatedDefaultsSuite("TranscriptionViewModelTests-")
         let defaults = UserDefaults(suiteName: suiteName)!
         SpeechEnginePreference.saveParakeetModelVariant(.unified, defaults: defaults)
+        SpeechEnginePreference.saveCohereModelVariant(.march2026, defaults: defaults)
         viewModel = TranscriptionViewModel(
             defaults: defaults,
             isWhisperModelDownloaded: { false },
@@ -4180,7 +4187,7 @@ final class TranscriptionViewModelTests: XCTestCase {
         )
         XCTAssertEqual(
             cohere.capabilities,
-            SpeechEngineCapabilityRegistry.capabilities(for: .cohere)
+            SpeechEngineCapabilityRegistry.capabilities(for: .cohere(.march2026))
         )
         XCTAssertTrue(parakeet.capabilities.providesWordTimestamps)
         XCTAssertFalse(cohere.capabilities.providesWordTimestamps)
@@ -4477,6 +4484,8 @@ final class TranscriptionViewModelTests: XCTestCase {
         let suiteName = makeIsolatedDefaultsSuite("TranscriptionViewModelTests-")
         let defaults = UserDefaults(suiteName: suiteName)!
         SpeechEnginePreference.parakeet.save(to: defaults)
+        // Pinned: the unset default depends on the Mac's memory.
+        SpeechEnginePreference.saveCohereModelVariant(.march2026, defaults: defaults)
         viewModel = TranscriptionViewModel(
             defaults: defaults,
             isWhisperModelDownloaded: { true },
@@ -4504,7 +4513,7 @@ final class TranscriptionViewModelTests: XCTestCase {
         XCTAssertFalse(cohere.isAvailable)
         XCTAssertEqual(
             cohere.unavailableReason,
-            "Download Cohere Transcribe in Settings before trying Cohere."
+            "Download Cohere Transcribe 03-2026 in Settings before trying Cohere."
         )
     }
 

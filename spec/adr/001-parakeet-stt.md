@@ -15,6 +15,7 @@
 > Amendment (2026-06-19, integrated 2026-06-27): Cohere Transcribe (`cohere-transcribe-03-2026`, 2B, Apache-2.0) is added as an opt-in local accuracy engine. It runs fully on-device through the FluidAudio CoreML SDK already vendored here (FluidAudio >= 0.15.4 exposes a public `CoherePipeline`/`CohereAsrConfig` and a q8 CoreML repo); no MLX runtime or other new dependency is required, unlike the MLX-only candidates (Qwen3-ASR, Moonshine), which stay deferred. The gold-standard benchmark (`benchmarks/asr/`, hardened + independently verified in PR #568) found Cohere the most accurate on-device engine (full-LibriSpeech macro WER 2.07% vs 2.38% Parakeet-unified; best Japanese), but with a decisive cost: high resident memory, heavier cold-start/model prep, and ~2.1 GB download. Decision: Parakeet v3 remains the primary/default; Cohere is explicit opt-in, batch-only, user-downloaded, warned in Settings for model size/memory, and routed through `STTRuntime` by `CohereTranscribeEngine`. It has no live dictation preview, no meeting live chunks, and no word timestamps.
 > Clarification (2026-07-16): "primary/default" describes the standard engine-family path. Locale-aware first-run setup selects WhisperKit when preferred languages contain no English and include Korean, Japanese, Chinese, or Cantonese; this does not overturn Parakeet's primary status for supported languages.
 > Amendment (2026-09-21): Orukeet (`orukeet`) is an optional Parakeet preview variant. ADR-026 keeps new FluidAudio-family models on an existing engine card; Orukeet rides the shared Parakeet TDT managers from its own pinned Core ML cache and must not fall back to NVIDIA v3. Parakeet v3 remains the primary/default. Native streaming, tail preview, and custom vocabulary stay off. Weights are CC BY-SA 4.0, user-downloaded, and not bundled. Vendor NeMo scores are not a MacParakeet accuracy claim. See the addendum below.
+> Amendment (2026-12-16): Cohere Transcribe 2.0 (2B) and 2.0 Nano (450M) are added as checkpoints of the opt-in Cohere engine through FluidAudio 0.18.7. They emit word timestamps, so Cohere 2.0 transcripts keep speaker labels. 03-2026 stays the Cohere default on Macs with 16 GB or more; below 16 GB the default is 2.0 Nano (8 GB floor). Parakeet v3 remains the primary/default engine. See the December 2026 addendum.
 
 ## Context
 
@@ -276,6 +277,35 @@ It earns a variant slot, not an engine card. Callers already choose a Parakeet b
 
 The published NeMo evaluation on the model card is not a MacParakeet corpus result and does not promote Orukeet over v3. Standard-path installs still default to Parakeet v3. The weights are CC BY-SA 4.0 and are never bundled.
 
+## Addendum: Cohere Transcribe 2.0 and 2.0 Nano (December 2026)
+
+> Date: 2026-12-16
+> Status: **Accepted** (opt-in checkpoints of the Cohere engine)
+
+Cohere released Transcribe 2.0 (2B parameters) and Transcribe 2.0 Nano (450M) on 2026-12-07 under Apache-2.0, for the same 14 languages as 03-2026.
+FluidAudio 0.18.6 added their Core ML exports and 0.18.7 their word timestamps, so MacParakeet pins FluidAudio 0.18.7.
+ADR-010's 2026-12-16 amendment covers what the upgrade does to speaker detection.
+
+**Decision.** Offer both as checkpoints of the existing Cohere engine, not as new engine cards, because new models join an existing family (ADR-026).
+`CohereModelVariant` (03-2026, 2.0 Nano, 2.0) is persisted like the Parakeet and Nemotron builds and is chosen from the Settings Cohere Model card, `config set cohere-model`, `models select`, or `transcribe --cohere-model`.
+Each checkpoint has its own cache folder, explicit download and delete, and `engineVariant` (`<checkpoint>-<compute policy>`, for example `2.0-nano-ane`).
+03-2026 stays the default on Macs with 16 GB or more, so existing users keep their model, decoder and output with no new download.
+Below 16 GB, where 03-2026 was always refused, the default is 2.0 Nano, which has an 8 GB floor; 03-2026 and 2.0 keep 16 GB.
+The 2.0 checkpoints decode with FluidAudio's `transcribeLong` and return word timings, so their transcripts keep word timestamps and speaker labels.
+Cohere stays batch-only for every checkpoint: no live dictation preview and no meeting live preview chunks.
+
+**Findings** (Apple M5 Max, 36 GB, macOS 26.6; full LibriSpeech and 150-clip FLEURS slices; paired bootstrap):
+- 2.0 has the lowest English macro WER measured, 1.97%, and beats Parakeet Unified on the same Mac on both clean (by 0.32 points) and noisy (by 0.80 points) speech.
+  It ties 03-2026 on LibriSpeech and beats it on English, Korean, Japanese and Chinese FLEURS, by 1.4 to 5.3 points.
+- 2.0 Nano (2.47% macro) ties Parakeet Unified on English, beats 03-2026 on Korean and Chinese, ties it on English FLEURS and Japanese, and trails it on noisy LibriSpeech by 0.63 points.
+- Peak process footprint on the GPU compute policy is about 1.2 GB for Nano, 4.8 GB for 2.0 and 13 GB for 03-2026, and under 0.7 GB for each on the Neural Engine (FluidAudio 0.18.7 CLI, 120-second clip). Nano therefore gets an 8 GB floor, and 2.0, whose f16 weights add about 4 GB of mapped memory, keeps 16 GB.
+- 03-2026 output and Parakeet output are unchanged within noise after the upgrade.
+
+**Consequences.** 2.0 is a 4.3 GB download and Nano 600 MB, both user-triggered and never bundled.
+Word confidence is 0.0 for the 2.0 checkpoints because FluidAudio 0.18.7 reports none.
+Parakeet v3 remains the default engine; this addendum does not change engine defaults or routing.
+The measurements are in `docs/research/2026-12-16-cohere-transcribe-2-benchmark.md`.
+
 ## References
 
 - [NVIDIA Parakeet TDT 0.6B-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
@@ -287,4 +317,5 @@ The published NeMo evaluation on the model card is not a MacParakeet corpus resu
 - [ADR-021: WhisperKit as Optional Multilingual STT Engine](021-whisperkit-multilingual-stt.md)
 - [Nemotron 3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b)
 - [FluidInference/cohere-transcribe-03-2026-coreml](https://huggingface.co/FluidInference/cohere-transcribe-03-2026-coreml) -- q8 CoreML conversion of Cohere Transcribe (the on-device path; evaluated in PR #568 and integrated as opt-in in PR #602)
+- [FluidInference/cohere-transcribe-2.0-coreml](https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml) and [FluidInference/cohere-transcribe-2.0-nano-coreml](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) -- Core ML exports of Cohere Transcribe 2.0 (f16) and 2.0 Nano (q8), offered as Cohere checkpoints since FluidAudio 0.18.7
 - Oatmeal project ADR-011 (prior art for Parakeet selection)

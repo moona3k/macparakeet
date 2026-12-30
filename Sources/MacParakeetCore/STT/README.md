@@ -72,13 +72,20 @@ meeting preview warm-up and inference without changing capture or final STT.
 - `CohereTranscribeEngine.swift` — FluidAudio Cohere Transcribe wrapper.
   Batch-only: dictation records first and transcribes after stop, file and
   meeting-finalize jobs run offline, live dictation preview stays off, and
-  meeting live preview chunks are not routed to Cohere. No word timings;
-  meetings degrade to plain text. Loads only an explicitly downloaded model
-  cache; it does not download from normal transcription/warm-up paths. Its
-  CoreML model has a large runtime footprint, so Settings gates both selecting
-  Cohere and downloading its model through the shared capability-registry
-  memory floor (`SpeechEngineCapabilityRegistry`, 16 GB); Core runtime and CLI
-  entry points enforce the same gate before constructing or selecting Cohere.
+  meeting live preview chunks are not routed to Cohere. Three checkpoints
+  (`CohereModelVariant`): 03-2026 has no word timings, so its meetings degrade
+  to plain text; 2.0 Nano and 2.0 carry FluidAudio word timings, so speaker
+  labels attach to words. Each checkpoint has its own cache folder and file
+  set (`CohereModelVariant+FluidAudio.swift`); 03-2026 must download the
+  `v2` decoder set, never FluidAudio's `base` default. Loads only an
+  explicitly downloaded model cache; it does not download from normal
+  transcription/warm-up paths. Settings gates both selecting a checkpoint and
+  downloading it through the shared capability-registry memory floor
+  (`SpeechEngineCapabilityRegistry`: 16 GB for 03-2026 and 2.0, 8 GB for
+  Nano); Core runtime and CLI entry points enforce the same gate before
+  constructing or selecting Cohere. Switching checkpoints while Cohere is the
+  active engine goes through `STTRuntime.setCohereModelVariant`, which
+  restores the previous checkpoint if the new one fails to load.
 - `NativeLiveDictating.swift` — internal protocol the native streaming engines
   conform to so `STTRuntime` can route a live dictation session to the active
   Nemotron or Parakeet Unified build without knowing the concrete engine type.

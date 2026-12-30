@@ -2,12 +2,13 @@
 
 > Status: **Accepted**
 > Date: 2026-03-04
-> Current scope (2026-09-25): post-ASR file/URL transcription and isolated system-track meeting refinement. The Nemotron amendment below governs the default; the 2026-10-08 amendment governs the FluidAudio 0.17.7 pin; the 2026-10-12 amendment governs one-word speaker turns. Earlier model comparisons, throughput claims and Community-1-only decisions remain historical context. This development decision does not describe the stable DMG.
+> Current scope (2026-09-25): post-ASR file/URL transcription and isolated system-track meeting refinement. The Nemotron amendment below governs the default; the 2026-12-16 amendment governs the FluidAudio 0.18.7 pin; the 2026-10-12 amendment governs one-word speaker turns. Earlier model comparisons, throughput claims and Community-1-only decisions remain historical context. This development decision does not describe the stable DMG.
 
 ## Nemotron default decision (2026-09-25)
 
 Use **Nemotron 3 `fast128` through FluidAudio 0.17.4** (pinned to 0.17.7 by the
-2026-10-08 amendment, with identical Nemotron results) for automatic speaker
+2026-10-08 amendment and to 0.18.7 by the 2026-12-16 amendment, each with
+identical Nemotron results) for automatic speaker
 detection after recording. Keep the existing Community-1/WeSpeaker/VBx service
 for explicit Exact/Range choices and experimental voice-profile builds, whose
 identity embeddings Nemotron does not provide. The shared factory supplies the
@@ -135,6 +136,43 @@ Misses and false alarms are unchanged in every arm. The Community-1 aggregation
 revision becomes `fluidaudio-0.17.7`: experimental voice profiles enrolled under
 0.17.4 stay comparable with new runs under the stricter cross-aggregation
 threshold (speaker-voiceprints contract).
+
+## FluidAudio 0.18.7 (2026-12-16)
+
+Pin FluidAudio 0.18.7 for Cohere Transcribe 2.0 and 2.0 Nano (ADR-001
+addendum). Three changes since 0.17.7 reach the speaker path:
+
+- 0.18.2 makes the offline diarizer keep overlapping speech by default
+  ([FluidAudio #1081](https://github.com/FluidInference/FluidAudio/pull/1081),
+  `exclusiveSegments` false). `DiarizationService.highAccuracyConfig` pins it
+  back to true, so Community-1 output keeps one speaker at a time. Keeping
+  overlaps would be a separate change with its own comparison.
+- 0.18.7 cuts the AHC dendrogram per subtree (#1224), applies the VBx PLDA
+  `sqrt(phi)` scale once (#1251), and trains clusters only on embeddings with
+  at least 20% clean speech (#1252). These can move centroids, so the
+  Community-1 aggregation revision becomes `fluidaudio-0.18.7`.
+- The Community-1 model revision (`df2625ac`) and the Nemotron export revision
+  are unchanged, so upgraded caches stay ready and nothing re-downloads.
+
+Matched app-bench runs on the 16 AMI mixed-headset test meetings, NIST-scored
+as in the 0.17.7 amendment, on an Apple M5 Max (macOS 26.6), one process at a
+time:
+
+| Backend | 0.17.7 DER, confusion, exact count | 0.18.7 DER, confusion, exact count |
+| --- | ---: | ---: |
+| Community-1 | 22.96%, 3.25%, 14/16 | 22.95%, 3.24%, 15/16 |
+| Nemotron fast128 | 26.00%, 0.69%, 16/16 | identical |
+
+The 0.17.7 Community-1 row reproduces the 2026-10-08 measurement (22.97%,
+3.25%, 14/16) on different hardware. Misses are unchanged and false alarms
+move by less than 0.001 points. On the seven-file VoxConverse speaker-count
+slice through `macparakeet-cli` (Parakeet v3 words), automatic (Nemotron) runs
+are identical, and capped Community-1 runs (`--speaker-max` one above the
+reference count) go from 10.50% to 10.42% DER (pyannote, 0.25 s collar,
+overlap scored) and from five to six exact counts. Neither Community-1 arm
+emits overlapping turns, which confirms the pin. Experimental voice profiles
+enrolled under 0.17.7 keep matching under the stricter cross-aggregation
+threshold until they collect new samples.
 
 ## Context (original decision)
 

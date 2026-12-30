@@ -181,6 +181,50 @@
         "en"
       ],
       "caveat": "Batch-only, no live preview, no word timestamps, no auto language detection, and should stay 16 GB+ gated unless new memory evidence says otherwise."
+    },
+    {
+      "id": "cohere-2-nano",
+      "name": "Cohere Transcribe 2.0 Nano q8",
+      "runtime": "FluidAudio CoreML/ANE via macparakeet-cli",
+      "status": "shipping_opt_in",
+      "language_scope": "selected_languages",
+      "product_surfaces": [
+        "dictation_final",
+        "meeting_final",
+        "file_media",
+        "performance"
+      ],
+      "cli_flags": [
+        "--engine",
+        "cohere",
+        "--cohere-model",
+        "2.0-nano",
+        "--language",
+        "en"
+      ],
+      "caveat": "Batch-only, no live preview, no auto language detection in MacParakeet; word timestamps carry no confidence score. 8 GB+ gated."
+    },
+    {
+      "id": "cohere-2",
+      "name": "Cohere Transcribe 2.0 f16",
+      "runtime": "FluidAudio CoreML/ANE via macparakeet-cli",
+      "status": "shipping_opt_in",
+      "language_scope": "selected_languages",
+      "product_surfaces": [
+        "dictation_final",
+        "meeting_final",
+        "file_media",
+        "performance"
+      ],
+      "cli_flags": [
+        "--engine",
+        "cohere",
+        "--cohere-model",
+        "2.0",
+        "--language",
+        "en"
+      ],
+      "caveat": "Batch-only, no live preview, no auto language detection in MacParakeet; word timestamps carry no confidence score. 16 GB+ gated."
     }
   ],
   "datasets": [
@@ -334,7 +378,9 @@
         "nemotron-en",
         "nemotron-multi",
         "whisper",
-        "cohere"
+        "cohere",
+        "cohere-2-nano",
+        "cohere-2"
       ],
       "primary_metric": "wer",
       "metrics": [
