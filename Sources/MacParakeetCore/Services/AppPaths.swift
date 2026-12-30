@@ -20,9 +20,37 @@ public enum AppPaths {
         return base + "/MacParakeet-Dev"
     }
 
+    // A mocked repository does not protect the files next to it. Resolve a single
+    // throwaway root per test process, including release-mode SwiftPM tests.
+    private static let testStateRoot: String? = {
+        let process = ProcessInfo.processInfo
+        guard
+            process.environment["XCTestConfigurationFilePath"] != nil
+                || process.processName == "xctest"
+                || Bundle.allBundles.contains(where: { $0.bundlePath.hasSuffix(".xctest") })
+        else { return nil }
+        // Match the physical work directory reported by child processes (/private/var on macOS).
+        return FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MacParakeetTests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("MacParakeet", isDirectory: true).path
+    }()
+
+    private static func runtimeSupportDir(environment: [String: String]) -> String {
+        guard let testStateRoot else { return resolvedAppSupportDir(environment: environment) }
+        // Recovery tests share a temporary fixture with an owned child process.
+        if let explicit = environment[debugAppStateDirEnvironmentKey],
+            let path = normalizedMeetingArtifactsFolder(explicit)
+        {
+            let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+            let candidate = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            if candidate.hasPrefix(temp + "/") { return path }
+        }
+        return testStateRoot
+    }
+
     /// Application Support directory
     public static var appSupportDir: String {
-        resolvedAppSupportDir(environment: ProcessInfo.processInfo.environment)
+        runtimeSupportDir(environment: ProcessInfo.processInfo.environment)
     }
 
     static func resolvedAppSupportDir(
@@ -62,7 +90,7 @@ public enum AppPaths {
     }
 
     static func defaultMeetingRecordingsDir(environment: [String: String]) -> String {
-        "\(resolvedAppSupportDir(environment: environment))/meeting-recordings"
+        "\(runtimeSupportDir(environment: environment))/meeting-recordings"
     }
 
     /// Audio/artifact storage directory for meeting recordings.
@@ -81,7 +109,9 @@ public enum AppPaths {
         defaults: UserDefaults = .standard,
         environment: [String: String]
     ) -> String {
-        if debugAppStateDir(environment: environment) != nil {
+        if (testStateRoot != nil && defaults === UserDefaults.standard)
+            || debugAppStateDir(environment: environment) != nil
+        {
             return defaultMeetingRecordingsDir(environment: environment)
         }
         if let raw = defaults.string(forKey: meetingArtifactsFolderKey),

@@ -45,6 +45,7 @@ final class SettingsViewModelTests: XCTestCase {
     var testDefaults: UserDefaults!
     var testDefaultsSuiteName: String!
     var entitlements: EntitlementsService!
+    var dictationsTestDir: URL!
     var youtubeDownloadsTestDir: URL!
     var meetingRecordingsTestDir: URL!
 
@@ -93,6 +94,8 @@ final class SettingsViewModelTests: XCTestCase {
         mockTranscriptionRepo = MockTranscriptionRepository()
         mockPermissions = MockPermissionService()
         mockLaunchAtLogin = MockLaunchAtLoginService()
+        dictationsTestDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mp-dictations-\(UUID().uuidString)", isDirectory: true)
         youtubeDownloadsTestDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("mp-youtube-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: youtubeDownloadsTestDir, withIntermediateDirectories: true)
@@ -106,12 +109,9 @@ final class SettingsViewModelTests: XCTestCase {
 
         viewModel = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
-            meetingRecordingsDirPath: { [meetingRecordingsTestDir] in
-                meetingRecordingsTestDir?.path ?? AppPaths.meetingRecordingsDir
-            }
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
+            meetingRecordingsDirPath: { [path = meetingRecordingsTestDir.path] in path }
         )
 
         entitlements = EntitlementsService(
@@ -124,6 +124,9 @@ final class SettingsViewModelTests: XCTestCase {
     override func tearDown() {
         Telemetry.configure(NoOpTelemetryService())
 
+        if let dictationsTestDir {
+            try? FileManager.default.removeItem(at: dictationsTestDir)
+        }
         if let youtubeDownloadsTestDir {
             try? FileManager.default.removeItem(at: youtubeDownloadsTestDir)
         }
@@ -931,12 +934,9 @@ final class SettingsViewModelTests: XCTestCase {
 
         let reloaded = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
-            meetingRecordingsDirPath: { [meetingRecordingsTestDir] in
-                meetingRecordingsTestDir?.path ?? AppPaths.meetingRecordingsDir
-            }
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
+            meetingRecordingsDirPath: { [path = meetingRecordingsTestDir.path] in path }
         )
         XCTAssertFalse(reloaded.meetingAutoSaveIncludeTimestamps)
         XCTAssertFalse(reloaded.meetingAutoSaveIncludeSpeakerLabels)
@@ -1732,12 +1732,9 @@ final class SettingsViewModelTests: XCTestCase {
     private func makeBackgroundGrantViewModel() -> SettingsViewModel {
         let vm = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
-            meetingRecordingsDirPath: { [meetingRecordingsTestDir] in
-                meetingRecordingsTestDir?.path ?? AppPaths.meetingRecordingsDir
-            },
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
+            meetingRecordingsDirPath: { [path = meetingRecordingsTestDir.path] in path },
             permissionPollingInterval: .milliseconds(20)
         )
         vm.configure(
@@ -2005,6 +2002,26 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     // MARK: - Clear All Dictations
+
+    func testClearAllDictationsOnlyRemovesInjectedAudio() throws {
+        let fm = FileManager.default
+        let audio = dictationsTestDir.appendingPathComponent("fixture.wav")
+        let unrelated = youtubeDownloadsTestDir.appendingPathComponent("unrelated.wav")
+        try fm.createDirectory(at: dictationsTestDir, withIntermediateDirectories: true)
+        try Data([1]).write(to: audio)
+        try Data([2]).write(to: unrelated)
+        viewModel.configure(
+            permissionService: mockPermissions,
+            dictationRepo: mockRepo,
+            entitlementsService: entitlements,
+            checkoutURL: nil
+        )
+
+        viewModel.clearAllDictations()
+
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dictationsTestDir.path), [])
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data([2]))
+    }
 
     func testClearAllDictationsCallsRepo() {
         mockRepo.dictations = [
@@ -2422,9 +2439,8 @@ final class SettingsViewModelTests: XCTestCase {
     func testRefreshModelStatusMarksSpeechNotDownloadedWhenCacheMissing() async throws {
         let vm = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
             parakeetModelVariantCached: { _ in false }
         )
         let stt = MockSTTClient()
@@ -2446,9 +2462,8 @@ final class SettingsViewModelTests: XCTestCase {
         SpeechEnginePreference.whisper.save(to: testDefaults)
         let vm = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
             parakeetModelVariantCached: { _ in true }
         )
         let stt = MockSTTClient()
@@ -2473,9 +2488,8 @@ final class SettingsViewModelTests: XCTestCase {
         let recorder = NemotronCacheCheckRecorder()
         let vm = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
             parakeetModelVariantCached: { _ in true },
             nemotronModelVariantCached: { variant, language in
                 recorder.record(variant, language)
@@ -2503,9 +2517,8 @@ final class SettingsViewModelTests: XCTestCase {
     func testRepairParakeetModelUsesRetryAndEndsReady() async throws {
         let vm = SettingsViewModel(
             defaults: testDefaults,
-            youtubeDownloadsDirPath: { [youtubeDownloadsTestDir] in
-                youtubeDownloadsTestDir?.path ?? AppPaths.youtubeDownloadsDir
-            },
+            dictationsDirPath: { [path = dictationsTestDir.path] in path },
+            youtubeDownloadsDirPath: { [path = youtubeDownloadsTestDir.path] in path },
             parakeetModelVariantCached: { _ in true }
         )
         let stt = MockSTTClient()

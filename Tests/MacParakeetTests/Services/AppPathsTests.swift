@@ -4,6 +4,21 @@ import FluidAudio
 
 final class AppPathsTests: XCTestCase {
 
+    func testXCTestNeverDefaultsToTheUsersDictations() {
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        let dir = URL(fileURLWithPath: AppPaths.dictationsDir).resolvingSymlinksInPath().path
+        XCTAssertTrue(dir.hasPrefix(temp + "/"))
+        XCTAssertEqual(AppPaths.dictationsDir, AppPaths.appSupportDir + "/dictations")
+        XCTAssertNotEqual(AppPaths.appSupportDir, AppPaths.resolvedAppSupportDir(environment: [:]))
+    }
+
+    func testXCTestRejectsLiveStateOverrideForMeetingCleanup() {
+        let live = AppPaths.resolvedAppSupportDir(environment: [:], bundleIdentifier: AppPaths.preferencesSuiteName)
+        let path = AppPaths.defaultMeetingRecordingsDir(environment: [AppPaths.debugAppStateDirEnvironmentKey: live])
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        XCTAssertTrue(URL(fileURLWithPath: path).resolvingSymlinksInPath().path.hasPrefix(temp + "/"))
+    }
+
     func testAppSupportDirContainsMacParakeet() {
         XCTAssertTrue(AppPaths.appSupportDir.hasSuffix("MacParakeet"))
     }
