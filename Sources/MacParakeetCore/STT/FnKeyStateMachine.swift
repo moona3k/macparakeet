@@ -98,6 +98,25 @@ public final class FnKeyStateMachine {
         return .startRecording(mode: .holdToTalk)
     }
 
+    /// A hold timer can sample a later press while the first key-up is
+    /// still in flight. Its timestamp decides whether that first press
+    /// was a tap, even if the timer already promoted the recording.
+    func sharedModifierUp(timestampMs: UInt64, modifiedSince: UInt64?) -> Action {
+        let start = modifiedSince ?? fnDownTimestamp
+        guard state == .waitingForSecondTap || state == .holdToTalk,
+            timestampMs < start || timestampMs - start < UInt64(tapThresholdMs)
+        else { return fnUp(timestampMs: timestampMs) }
+
+        if state == .holdToTalk {
+            state = .waitingForSecondTap
+            hasActiveProvisionalRecording = true
+        }
+        if modifiedSince != nil || timestampMs < start {
+            return interruptWaitingForSecondTap()
+        }
+        return fnUp(timestampMs: timestampMs)
+    }
+
     /// Called when Fn key is released
     public func fnUp(timestampMs: UInt64) -> Action {
         switch state {
