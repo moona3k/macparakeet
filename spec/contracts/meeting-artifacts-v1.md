@@ -123,8 +123,15 @@ The v1 folder can contain these stable filenames:
   when preview was disabled or unsupported, and for legacy folders. It may
   also include additive `echoSuppression` provenance with
   `reasonCode` plus optional `modelVersion`, `renderDurationMs`,
-  `delayEstimateMs`, and `probeBestCorrelation` fields so shared artifact
-  folders can explain cleaned-vs-raw microphone routing without app logs. It
+  `delayEstimateMs`, `probeBestCorrelation`, and `rendererRevision` fields
+  (`rendererRevision` is an optional integer copied from
+  `MeetingCleanedMicRenderer.currentRevision` when a render published a
+  validated cleaned artifact; absent means the artifact predates versioning or
+  was not certified by its last resolution. With a readable sidecar, a cleaned
+  artifact without the current revision is refreshed on re-transcription, and a
+  refresh that times out or fails falls back to the raw microphone and retries
+  next time; an unreadable or absent sidecar leaves the artifact unchanged) so
+  shared artifact folders can explain cleaned-vs-raw microphone routing without app logs. It
   may also include additive `startContext` with the one-shot local start
   snapshot. `calendarEventSnapshot`, when present, is local EventKit context
   and can include attendee/organizer names and emails. New finalized recordings
@@ -451,6 +458,7 @@ already deleted.
 - `MeetingAudioRetentionSweeperTests`
 - `TranscriptionDeletionCleanupTests`
 - `TranscriptionRepositoryTests`
+- `MeetingRecordingOutputTests` (`rendererRevision` stale/fresh compatibility)
 
 Focused coverage pins stable filenames, schema/schemaVersion, manifest path
 references, `meeting.md` frontmatter/sections, transcript essentials,
