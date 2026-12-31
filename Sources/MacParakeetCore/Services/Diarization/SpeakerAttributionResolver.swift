@@ -157,7 +157,7 @@ public enum SpeakerAttributionResolver {
         for correction in chain {
             apply(
                 correction,
-                transcription: transcription,
+                transcriptionID: transcription.id,
                 fingerprint: fingerprint,
                 baseline: baseline,
                 replay: &replay,
@@ -172,11 +172,7 @@ public enum SpeakerAttributionResolver {
         let editableSegments = makeEditableSegments(
             transcription: transcription,
             fingerprint: fingerprint,
-            assignments: replay.assignments,
-            splitBoundaries: replay.splitBoundaries,
-            suppressedBoundaries: replay.suppressedBoundaries,
-            textOverrides: replay.textOverrides,
-            omittedRanges: replay.omittedRanges,
+            replay: replay,
             provenance: provenance
         )
         let diarizationSegments =
@@ -263,13 +259,13 @@ public enum SpeakerAttributionResolver {
 
     private static func apply(
         _ correction: SpeakerCorrection,
-        transcription: Transcription,
+        transcriptionID: UUID,
         fingerprint: TranscriptFingerprint,
         baseline: ReplayState,
         replay: inout ReplayState,
         unresolved: inout [UnresolvedSpeakerCorrection]
     ) {
-        guard correction.transcriptionId == transcription.id,
+        guard correction.transcriptionId == transcriptionID,
             correction.transcriptFingerprint == fingerprint
         else {
             unresolved.append(.init(correctionID: correction.id, reason: .wrongFingerprint))
@@ -302,13 +298,7 @@ public enum SpeakerAttributionResolver {
                 reject(.invalidSpeaker)
                 return
             }
-            if let reason = validateTargets(
-                targets,
-                transcription: transcription,
-                splitBoundaries: replay.splitBoundaries,
-                suppressedBoundaries: replay.suppressedBoundaries,
-                requireCurrentRanges: true
-            ) {
+            if let reason = validateTargets(targets, replay: replay) {
                 reject(reason)
                 return
             }
@@ -326,26 +316,14 @@ public enum SpeakerAttributionResolver {
                 reject(.missingSpeaker)
                 return
             }
-            if let reason = validateTargets(
-                targets,
-                transcription: transcription,
-                splitBoundaries: replay.splitBoundaries,
-                suppressedBoundaries: replay.suppressedBoundaries,
-                requireCurrentRanges: true
-            ) {
+            if let reason = validateTargets(targets, replay: replay) {
                 reject(reason)
                 return
             }
             set(targets, to: assignment, replay: &replay)
 
         case .split(let target, let wordIndex):
-            if let reason = validateTargets(
-                [target],
-                transcription: transcription,
-                splitBoundaries: replay.splitBoundaries,
-                suppressedBoundaries: replay.suppressedBoundaries,
-                requireCurrentRanges: true
-            ) {
+            if let reason = validateTargets([target], replay: replay) {
                 reject(reason)
                 return
             }
@@ -368,18 +346,14 @@ public enum SpeakerAttributionResolver {
 
         case .removeSplit(let boundary, let joinedAssignment):
             guard replay.splitBoundaries.contains(boundary.wordIndex),
-                targetAnchorsAreValid(boundary.target, transcription: transcription),
+                replay.hasValidAnchors(for: boundary.target),
                 boundary.wordIndex > boundary.target.wordRange.startIndex,
                 boundary.wordIndex < boundary.target.wordRange.endIndexExclusive
             else {
                 reject(.invalidBoundary)
                 return
             }
-            let ranges = editableRanges(
-                words: transcription.wordTimestamps ?? [],
-                splitBoundaries: replay.splitBoundaries,
-                suppressedBoundaries: replay.suppressedBoundaries
-            )
+            let ranges = replay.editableRanges
             guard
                 let rightIndex = ranges.firstIndex(where: {
                     $0.startIndex == boundary.wordIndex
@@ -414,9 +388,7 @@ public enum SpeakerAttributionResolver {
                 setRange(joinedRange, to: joinedAssignment, replay: &replay)
             }
             replay.splitBoundaries.remove(boundary.wordIndex)
-            if automaticBoundaries(words: transcription.wordTimestamps ?? [])
-                .contains(boundary.wordIndex)
-            {
+            if replay.automaticBoundaries.contains(boundary.wordIndex) {
                 replay.suppressedBoundaries.insert(boundary.wordIndex)
             }
 
@@ -461,13 +433,7 @@ public enum SpeakerAttributionResolver {
             replay.speakers.removeAll { $0.id == speakerID }
 
         case .editText(let target, let text):
-            if let reason = validateTargets(
-                [target],
-                transcription: transcription,
-                splitBoundaries: replay.splitBoundaries,
-                suppressedBoundaries: replay.suppressedBoundaries,
-                requireCurrentRanges: true
-            ) {
+            if let reason = validateTargets([target], replay: replay) {
                 reject(reason)
                 return
             }
@@ -493,13 +459,7 @@ public enum SpeakerAttributionResolver {
                 reject(.nonAdjacentTargets)
                 return
             }
-            if let reason = validateTargets(
-                targets,
-                transcription: transcription,
-                splitBoundaries: replay.splitBoundaries,
-                suppressedBoundaries: replay.suppressedBoundaries,
-                requireCurrentRanges: true
-            ) {
+            if let reason = validateTargets(targets, replay: replay) {
                 reject(reason)
                 return
             }
@@ -539,13 +499,7 @@ public enum SpeakerAttributionResolver {
                     reject(.overlappingTargets)
                     return
                 }
-                if let reason = validateTargets(
-                    [change.target],
-                    transcription: transcription,
-                    splitBoundaries: replay.splitBoundaries,
-                    suppressedBoundaries: replay.suppressedBoundaries,
-                    requireCurrentRanges: true
-                ) {
+                if let reason = validateTargets([change.target], replay: replay) {
                     reject(reason)
                     return
                 }
@@ -580,14 +534,11 @@ public enum SpeakerAttributionResolver {
 
     private static func validateTargets(
         _ targets: [SpeakerCorrectionTarget],
-        transcription: Transcription,
-        splitBoundaries: Set<Int>,
-        suppressedBoundaries: Set<Int>,
-        requireCurrentRanges: Bool
+        replay: ReplayState
     ) -> UnresolvedSpeakerCorrectionReason? {
         let sorted = targets.sorted { $0.wordRange.startIndex < $1.wordRange.startIndex }
         for (index, target) in sorted.enumerated() {
-            guard targetAnchorsAreValid(target, transcription: transcription) else {
+            guard replay.hasValidAnchors(for: target) else {
                 return .missingAnchor
             }
             if index > 0,
@@ -596,40 +547,10 @@ public enum SpeakerAttributionResolver {
                 return .overlappingTargets
             }
         }
-        if requireCurrentRanges {
-            let current = Set(
-                editableRanges(
-                    words: transcription.wordTimestamps ?? [],
-                    splitBoundaries: splitBoundaries,
-                    suppressedBoundaries: suppressedBoundaries
-                ))
-            guard targets.allSatisfy({ current.contains($0.wordRange) }) else {
-                return .rangeMismatch
-            }
+        guard targets.allSatisfy({ replay.containsEditableRange($0.wordRange) }) else {
+            return .rangeMismatch
         }
         return nil
-    }
-
-    private static func targetAnchorsAreValid(
-        _ target: SpeakerCorrectionTarget,
-        transcription: Transcription
-    ) -> Bool {
-        let words = transcription.wordTimestamps ?? []
-        guard target.wordRange.startIndex >= 0,
-            target.wordRange.startIndex < target.wordRange.endIndexExclusive,
-            target.wordRange.endIndexExclusive <= words.count
-        else { return false }
-        let expected = (transcription.transcriptSegments ?? []).compactMap { segment -> UUID? in
-            rangesOverlap(segment.wordRange, target.wordRange) ? segment.id : nil
-        }
-        return !expected.isEmpty && expected == target.anchorTranscriptSegmentIDs
-    }
-
-    private static func rangesOverlap(
-        _ lhs: TranscriptSegmentWordRange,
-        _ rhs: TranscriptSegmentWordRange
-    ) -> Bool {
-        lhs.startIndex < rhs.endIndexExclusive && rhs.startIndex < lhs.endIndexExclusive
     }
 
     private static func rangeIsContained(
@@ -638,34 +559,6 @@ public enum SpeakerAttributionResolver {
     ) -> Bool {
         candidate.startIndex >= container.startIndex
             && candidate.endIndexExclusive <= container.endIndexExclusive
-    }
-
-    private static func editableRanges(
-        words: [WordTimestamp],
-        splitBoundaries: Set<Int>,
-        suppressedBoundaries: Set<Int>
-    ) -> [TranscriptSegmentWordRange] {
-        guard !words.isEmpty else { return [] }
-        var boundaries = automaticBoundaries(words: words)
-        boundaries.formUnion(splitBoundaries)
-        boundaries.subtract(suppressedBoundaries)
-
-        var start = 0
-        var result: [TranscriptSegmentWordRange] = []
-        for boundary in boundaries.sorted() where boundary > 0 && boundary < words.count {
-            result.append(.init(startIndex: start, endIndexExclusive: boundary))
-            start = boundary
-        }
-        result.append(.init(startIndex: start, endIndexExclusive: words.count))
-        return result
-    }
-
-    private static func automaticBoundaries(words: [WordTimestamp]) -> Set<Int> {
-        Set(
-            TranscriptSegmenter.editableWordRanges(words: words)
-                .dropLast()
-                .map(\.endIndexExclusive)
-        )
     }
 
     private static func set(
@@ -729,32 +622,24 @@ public enum SpeakerAttributionResolver {
     private static func makeEditableSegments(
         transcription: Transcription,
         fingerprint: TranscriptFingerprint,
-        assignments: [SpeakerAssignment],
-        splitBoundaries: Set<Int>,
-        suppressedBoundaries: Set<Int>,
-        textOverrides: [TranscriptSegmentWordRange: String],
-        omittedRanges: Set<TranscriptSegmentWordRange>,
+        replay: ReplayState,
         provenance: [SpeakerWordProvenance]
     ) -> [SpeakerEditableSegment] {
         let words = transcription.wordTimestamps ?? []
-        return editableRanges(
-            words: words,
-            splitBoundaries: splitBoundaries,
-            suppressedBoundaries: suppressedBoundaries
-        ).filter { range in
-            !omittedRanges.contains { rangeIsContained(range, in: $0) }
+        return replay.editableRanges.filter { range in
+            !replay.omittedRanges.contains { rangeIsContained(range, in: $0) }
         }.map { range in
             let wordSlice = words[range.startIndex..<range.endIndexExclusive]
             let automaticIDs = uniqueInOrder(wordSlice.compactMap(\.speakerId))
             let sources = uniqueInOrder(
                 provenance[range.startIndex..<range.endIndexExclusive].compactMap(\.audioSource)
             )
-            let hasTextOverride = textOverrides.keys.contains(where: {
+            let hasTextOverride = replay.textOverrides.keys.contains(where: {
                 rangeIsContained($0, in: range)
             })
             let textEdited =
                 hasTextOverride
-                || suppressedBoundaries.contains(where: {
+                || replay.suppressedBoundaries.contains(where: {
                     $0 > range.startIndex && $0 < range.endIndexExclusive
                 })
             return SpeakerEditableSegment(
@@ -763,15 +648,15 @@ public enum SpeakerAttributionResolver {
                     transcriptFingerprint: fingerprint,
                     wordRange: range
                 ),
-                anchorTranscriptSegmentIDs: anchors(for: range, in: transcription.transcriptSegments ?? []),
+                anchorTranscriptSegmentIDs: replay.anchors.overlapping(range),
                 startMs: wordSlice.first?.startMs ?? 0,
                 endMs: wordSlice.last?.endMs ?? 0,
-                text: effectiveText(for: range, words: words, overrides: textOverrides),
-                assignment: assignments[range.startIndex],
+                text: effectiveText(for: range, words: words, overrides: replay.textOverrides),
+                assignment: replay.assignments[range.startIndex],
                 automaticSpeakerIDs: automaticIDs,
                 sourceProvenance: sources,
-                isManuallySplit: splitBoundaries.contains(range.startIndex)
-                    || splitBoundaries.contains(range.endIndexExclusive),
+                isManuallySplit: replay.splitBoundaries.contains(range.startIndex)
+                    || replay.splitBoundaries.contains(range.endIndexExclusive),
                 isTextEdited: textEdited,
                 hasTextOverride: hasTextOverride
             )
@@ -929,13 +814,6 @@ public enum SpeakerAttributionResolver {
         }
     }
 
-    private static func anchors(
-        for range: TranscriptSegmentWordRange,
-        in segments: [TranscriptSegmentRecord]
-    ) -> [UUID] {
-        segments.compactMap { rangesOverlap($0.wordRange, range) ? $0.id : nil }
-    }
-
     private static func uniqueInOrder<Element: Hashable>(_ values: [Element]) -> [Element] {
         var seen = Set<Element>()
         return values.filter { seen.insert($0).inserted }
@@ -943,6 +821,8 @@ public enum SpeakerAttributionResolver {
 }
 
 private struct ReplayState {
+    let automaticBoundaries: Set<Int>
+    let anchors: TranscriptSegmentAnchorIndex
     var speakers: [SpeakerInfo]
     var assignments: [SpeakerAssignment]
     var splitBoundaries: Set<Int> = []
@@ -952,14 +832,100 @@ private struct ReplayState {
     var assignmentChanged = false
 
     init(transcription: Transcription) {
+        let words = transcription.wordTimestamps ?? []
+        anchors = TranscriptSegmentAnchorIndex(transcription.transcriptSegments ?? [])
+        automaticBoundaries = Set(
+            TranscriptSegmenter.editableWordRanges(words: words).dropLast().map(\.endIndexExclusive))
         speakers = transcription.speakers ?? []
         // Automatic nil timings inherit the preceding speaker, matching the
         // baseline segmenter. An explicit correction can still assign nil.
         var currentSpeakerID: String?
-        assignments = (transcription.wordTimestamps ?? []).map { word in
+        assignments = words.map { word in
             if let speakerID = word.speakerId { currentSpeakerID = speakerID }
             return currentSpeakerID.map { .speaker(id: $0) } ?? .unassigned
         }
+    }
+
+    func hasValidAnchors(for target: SpeakerCorrectionTarget) -> Bool {
+        let range = target.wordRange
+        guard range.startIndex >= 0,
+            range.startIndex < range.endIndexExclusive,
+            range.endIndexExclusive <= assignments.count
+        else { return false }
+
+        let expected = anchors.overlapping(range)
+        return !expected.isEmpty && expected == target.anchorTranscriptSegmentIDs
+    }
+
+    private func hasBoundary(at index: Int) -> Bool {
+        !suppressedBoundaries.contains(index)
+            && (automaticBoundaries.contains(index) || splitBoundaries.contains(index))
+    }
+
+    /// Targets have already passed the word-index bounds check. An editable
+    /// line occupies the space between two consecutive boundaries.
+    func containsEditableRange(_ range: TranscriptSegmentWordRange) -> Bool {
+        let start = range.startIndex
+        let end = range.endIndexExclusive
+        return (start == 0 || hasBoundary(at: start))
+            && (end == assignments.count || hasBoundary(at: end))
+            && !(start + 1..<end).contains(where: hasBoundary(at:))
+    }
+
+    var editableRanges: [TranscriptSegmentWordRange] {
+        guard !assignments.isEmpty else { return [] }
+        let boundaries = automaticBoundaries.union(splitBoundaries).subtracting(suppressedBoundaries)
+        var start = 0
+        var ranges: [TranscriptSegmentWordRange] = []
+        for boundary in boundaries.sorted() where boundary > 0 && boundary < assignments.count {
+            ranges.append(.init(startIndex: start, endIndexExclusive: boundary))
+            start = boundary
+        }
+        ranges.append(.init(startIndex: start, endIndexExclusive: assignments.count))
+        return ranges
+    }
+}
+
+private struct TranscriptSegmentAnchorIndex {
+    private let segments: [TranscriptSegmentRecord]
+    private let orderedAndDisjoint: Bool
+
+    init(_ segments: [TranscriptSegmentRecord]) {
+        self.segments = segments
+        orderedAndDisjoint =
+            segments.allSatisfy { $0.wordRange.startIndex < $0.wordRange.endIndexExclusive }
+            && zip(segments, segments.dropFirst()).allSatisfy {
+                $0.wordRange.endIndexExclusive <= $1.wordRange.startIndex
+            }
+    }
+
+    func overlapping(_ range: TranscriptSegmentWordRange) -> [UUID] {
+        // Preserve the stored anchor order when old segments overlap or are out of order.
+        guard orderedAndDisjoint else {
+            return segments.compactMap { segment in
+                let words = segment.wordRange
+                return words.startIndex < range.endIndexExclusive
+                    && range.startIndex < words.endIndexExclusive ? segment.id : nil
+            }
+        }
+
+        var lower = 0
+        var upper = segments.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if segments[middle].wordRange.endIndexExclusive <= range.startIndex {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+
+        var matches: [UUID] = []
+        for segment in segments[lower...] {
+            guard segment.wordRange.startIndex < range.endIndexExclusive else { break }
+            matches.append(segment.id)
+        }
+        return matches
     }
 }
 
