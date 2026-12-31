@@ -1500,7 +1500,7 @@ public actor TranscriptionService:
         let activeDiarizationService = diarizationServiceOverride ?? diarizationService
         let diarizationRequested = activeDiarizationService != nil
             && (diarizationServiceOverride != nil || shouldDiarizeMeetings())
-            && recording.sourceAlignment.system != nil
+            && (recording.sourceAlignment.system != nil || recording.sourceAlignment.microphone != nil)
         var temporaryWavURLs: [URL] = []
         var sourceWavURLs: [AudioSource: URL] = [:]
         defer {
@@ -1519,15 +1519,20 @@ public actor TranscriptionService:
                 onProgress: onProgress
             )
 
-            let systemDiarization: MeetingTranscriptFinalizer.SystemDiarization?
-            if diarizationRequested {
+            let diarizationSource =
+                diarizationRequested
+                ? MeetingTranscriptFinalizer.diarizationSource(for: sourceResults) : nil
+            // Run-specific meeting counts describe remote speakers.
+            let trackService = diarizationSource == .microphone ? diarizationService : activeDiarizationService
+            let trackDiarization: MeetingTranscriptFinalizer.TrackDiarization?
+            if let diarizationSource, let trackService {
                 meetingFinalizationBenchmarkObserver?.stageDidStart(.diarization)
                 do {
-                    systemDiarization = try await diarizeMeetingSystemIfNeeded(
+                    trackDiarization = try await diarizeMeetingTrack(
+                        diarizationSource,
                         recording: recording,
                         sourceWavURLs: sourceWavURLs,
-                        requested: true,
-                        diarizationService: activeDiarizationService,
+                        diarizationService: trackService,
                         lifecycleStage: &lifecycleStage,
                         onProgress: onProgress
                     )
@@ -1537,13 +1542,15 @@ public actor TranscriptionService:
                     throw error
                 }
             } else {
-                systemDiarization = nil
+                trackDiarization = nil
             }
+            let systemDiarization = diarizationSource == .system ? trackDiarization : nil
 
             meetingFinalizationBenchmarkObserver?.stageDidStart(.finalizeMerge)
             let finalized = MeetingTranscriptFinalizer.finalize(
                 sourceTranscripts: sourceResults,
-                systemDiarization: systemDiarization
+                systemDiarization: systemDiarization,
+                microphoneDiarization: diarizationSource == .microphone ? trackDiarization : nil
             )
             meetingFinalizationBenchmarkObserver?.stageDidEnd(.finalizeMerge)
 
@@ -1598,6 +1605,9 @@ public actor TranscriptionService:
                 processingStartedAt: processingStartedAt,
                 diarizationRequested: diarizationRequested,
                 diarizationApplied: systemDiarization != nil
+                    || finalized.speakers.contains {
+                        $0.id.hasPrefix("\(AudioSource.microphone.rawValue):")
+                    }
             )
 
             await scoreVoiceprintsIfEnabled(for: completed, systemDiarization: systemDiarization)
@@ -1743,7 +1753,7 @@ public actor TranscriptionService:
     /// that fails to finish costs them the recording.
     private func scoreVoiceprintsIfEnabled(
         for transcription: Transcription,
-        systemDiarization: MeetingTranscriptFinalizer.SystemDiarization?
+        systemDiarization: MeetingTranscriptFinalizer.TrackDiarization?
     ) async {
         guard let speakerVoiceprints, let systemDiarization else { return }
         guard !systemDiarization.speakerEmbeddings.isEmpty else { return }
@@ -1779,7 +1789,7 @@ public actor TranscriptionService:
     ///
     /// Durations arrive in milliseconds and the matching gates are in seconds.
     static func voiceprintObservations(
-        systemDiarization: MeetingTranscriptFinalizer.SystemDiarization,
+        systemDiarization: MeetingTranscriptFinalizer.TrackDiarization,
         persistedSpeakers: [SpeakerInfo]
     ) -> [SpeakerClusterObservation] {
         let persistedIDs = Set(persistedSpeakers.map(\.id))
@@ -1795,25 +1805,23 @@ public actor TranscriptionService:
         }
     }
 
-    private func diarizeMeetingSystemIfNeeded(
+    private func diarizeMeetingTrack(
+        _ source: AudioSource,
         recording: MeetingRecordingOutput,
         sourceWavURLs: [AudioSource: URL],
-        requested: Bool,
-        diarizationService: (any DiarizationServiceProtocol)?,
+        diarizationService: any DiarizationServiceProtocol,
         lifecycleStage: inout TelemetryTranscriptionStage,
         onProgress: (@Sendable (TranscriptionProgress) -> Void)?
-    ) async throws -> MeetingTranscriptFinalizer.SystemDiarization? {
-        guard requested, let diarizationService else { return nil }
-        guard let systemTrack = recording.sourceAlignment.system else { return nil }
-        guard let systemWavURL = sourceWavURLs[.system] else { return nil }
+    ) async throws -> MeetingTranscriptFinalizer.TrackDiarization? {
+        guard let track = recording.sourceAlignment.track(for: source),
+            let wavURL = sourceWavURLs[source]
+        else { return nil }
 
         lifecycleStage = .diarization
-        // Attendee prior from the calendar snapshot captured at record start
-        // (min 1, max n + 1: it can cap over-splitting but never forces
-        // clusters), unless the service carries an explicit user constraint,
-        // which wins. Diagnostics record the effective policy.
+        // The calendar bound estimates remote attendees, so it does not apply
+        // to an in-person meeting captured on the microphone.
         let speakerPolicy = MeetingSpeakerPolicy.resolve(
-            prior: MeetingSpeakerPrior.derive(from: recording.calendarEventSnapshot),
+            prior: MeetingSpeakerPrior.derive(from: source == .system ? recording.calendarEventSnapshot : nil),
             explicitConstraint: await diarizationService.explicitSpeakerConstraint()
         )
         do {
@@ -1822,16 +1830,16 @@ public actor TranscriptionService:
             Telemetry.send(.diarizationStarted(source: .meeting))
             let diarStartedAt = Date()
             let diarResult = try await diarizationService.diarize(
-                audioURL: systemWavURL,
+                audioURL: wavURL,
                 speakerConstraint: speakerPolicy.speakerConstraintHint
             )
             try Task.checkCancellation()
             let diarDuration = Date().timeIntervalSince(diarStartedAt)
             logger.notice(
-                "meeting_system_diarization_completed prior=\(speakerPolicy.diagnosticsLabel, privacy: .public) speakers=\(diarResult.speakerCount, privacy: .public) segments=\(diarResult.segments.count, privacy: .public) duration_s=\(String(format: "%.2f", diarDuration), privacy: .public)"
+                "meeting_\(source.rawValue, privacy: .public)_diarization_completed prior=\(speakerPolicy.diagnosticsLabel, privacy: .public) speakers=\(diarResult.speakerCount, privacy: .public) segments=\(diarResult.segments.count, privacy: .public) duration_s=\(String(format: "%.2f", diarDuration), privacy: .public)"
             )
             AudioCaptureDiagnostics.append(
-                "meeting_system_diarization_completed session=\(recording.sessionID.uuidString) prior=\(speakerPolicy.diagnosticsLabel) speakers=\(diarResult.speakerCount) segments=\(diarResult.segments.count) duration_s=\(String(format: "%.2f", diarDuration))"
+                "meeting_\(source.rawValue)_diarization_completed session=\(recording.sessionID.uuidString) prior=\(speakerPolicy.diagnosticsLabel) speakers=\(diarResult.speakerCount) segments=\(diarResult.segments.count) duration_s=\(String(format: "%.2f", diarDuration))"
             )
             Telemetry.send(.diarizationCompleted(
                 source: .meeting,
@@ -1844,8 +1852,8 @@ public actor TranscriptionService:
 
             let mappedSpeakers = diarResult.speakers.enumerated().map { index, speaker in
                 SpeakerInfo(
-                    id: "\(AudioSource.system.rawValue):\(speaker.id)",
-                    label: "\(AudioSource.system.displayLabel) \(index + 1)"
+                    id: "\(source.rawValue):\(speaker.id)",
+                    label: source == .system ? "\(AudioSource.system.displayLabel) \(index + 1)" : speaker.label
                 )
             }
             let speakerIDMap = Dictionary(uniqueKeysWithValues: zip(
@@ -1854,14 +1862,14 @@ public actor TranscriptionService:
             ))
             let mappedSegments = diarResult.segments.map { segment in
                 SpeakerSegment(
-                    speakerId: speakerIDMap[segment.speakerId] ?? "\(AudioSource.system.rawValue):\(segment.speakerId)",
-                    startMs: segment.startMs + systemTrack.startOffsetMs,
-                    endMs: segment.endMs + systemTrack.startOffsetMs
+                    speakerId: speakerIDMap[segment.speakerId] ?? "\(source.rawValue):\(segment.speakerId)",
+                    startMs: segment.startMs + track.startOffsetMs,
+                    endMs: segment.endMs + track.startOffsetMs
                 )
             }
 
             // Embeddings and durations follow the same remap as the segments:
-            // the diarizer's "S1" becomes "system:S1", and carrying the raw
+            // the diarizer's "S1" becomes a source-prefixed ID, and carrying the raw
             // keys over would attach one speaker's voice to another's label.
             let mappedEmbeddings = Dictionary(
                 uniqueKeysWithValues: diarResult.speakerEmbeddings.compactMap { id, embedding in
@@ -1874,7 +1882,7 @@ public actor TranscriptionService:
                 }
             )
 
-            return MeetingTranscriptFinalizer.SystemDiarization(
+            return MeetingTranscriptFinalizer.TrackDiarization(
                 speakers: mappedSpeakers,
                 segments: mappedSegments,
                 speakerEmbeddings: mappedEmbeddings,
@@ -1887,7 +1895,9 @@ public actor TranscriptionService:
             // ASR on genuine optional failures, but never turn cancellation into
             // a successful completion through that fallback.
             try Task.checkCancellation()
-            logger.error("meeting_system_diarization_failed error=\(error.localizedDescription, privacy: .public)")
+            logger.error(
+                "meeting_\(source.rawValue, privacy: .public)_diarization_failed error=\(error.localizedDescription, privacy: .public)"
+            )
             Telemetry.send(.diarizationFailed(
                 source: .meeting,
                 errorType: String(describing: type(of: error)),

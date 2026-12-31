@@ -1507,9 +1507,11 @@ new scheduling architecture.
 
 **What:** Automatically detect and label different speakers in file transcriptions.
 
-**Scope:** File/media URL transcription and optional refinement of the isolated
-system track during meeting finalization. The selected ASR engine must provide
-word timings for alignment; Cohere does not. Dictation is single-speaker by design.
+**Scope:** File/media URL transcription and optional refinement of an isolated
+speech track during meeting finalization. Prefer the system track when it has
+recognized speech. When the microphone is the only source of recognized speech,
+use it to separate in-person voices. The selected ASR engine must provide word
+timings for alignment; Cohere does not. Dictation is single-speaker by design.
 
 **Planned extension (#836):** [Audio Speaker Timeline v1](contracts/audio-speaker-timeline-v1.md)
 adds independent detected audio turns and playback navigation, including for Cohere's untimed text.
@@ -1524,7 +1526,7 @@ This extension is not implemented; the checked criteria below describe the exist
 - Manual renaming: click speaker label to assign real name
 - Speaker colors in transcript view (visual differentiation)
 - Per-speaker analytics: speaking time, word count
-- On by default where supported for file/URL transcription and meeting finalization with a system-audio track; the Settings toggle remains available, and the CLI follows the saved preference — `--speaker-detection off` / `--no-diarize` forces it off, while speaker-count constraints keep forcing it on for that run
+- On by default where supported for file/URL transcription and meeting finalization with a supported speech track; the Settings toggle remains available, and the CLI follows the saved preference — `--speaker-detection off` / `--no-diarize` forces it off, while speaker-count constraints keep forcing it on for that run
 - Optional exact speaker count before a file or link transcription ([#1225](https://github.com/moona3k/macparakeet/issues/1225)): while file/URL speaker detection is on, the Transcribe view shows **Speakers: Auto**. Choosing 1–12 applies to the next drop, file pick, or link only (every file in that batch), then resets to Auto. A YouTube video already in the Library is transcribed again instead of reused, so the count takes effect. An exact count uses the Community-1 constrained path, like Re-transcribe; meetings keep their calendar prior and use Re-transcribe for an exact count
 
 **Transcript with speakers:**

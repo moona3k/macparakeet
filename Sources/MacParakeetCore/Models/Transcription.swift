@@ -319,26 +319,23 @@ public struct SpeakerInfo: Codable, Sendable, Equatable {
         return false
     }
 
-    /// Roster label for system-track words that no diarized cluster claimed.
-    public static let unattributedSystemLabel = "Unattributed"
+    /// Roster label for words that no diarized cluster claimed on the track.
+    public static let unattributedTrackLabel = "Unattributed"
+    public static let unattributedSystemLabel = unattributedTrackLabel
 
-    /// The roster entries that stand for people: what speaker counts count and
-    /// what words can be assigned to.
+    /// Roster entries that stand for people and can be counted or assigned words.
     ///
-    /// In a diarized meeting the raw `system` row only holds words no cluster
-    /// claimed, so it is left out (#1228); "Unassigned" already covers moving
-    /// words there. Without clusters it is everyone on the call and stays.
-    ///
-    /// The bucket is recognised by the `system:` clusters beside it, which also
-    /// covers rows saved before #1228 and a renamed bucket, or by the label the
-    /// finalizer gives it, which survives merging every cluster into a manual
-    /// speaker.
+    /// The raw capture-track ID beside diarized clusters holds their unclaimed
+    /// words. The label also identifies that bucket if the user merges every
+    /// cluster into a manual speaker. A track with neither marker still counts.
     public static func participants(in speakers: [SpeakerInfo]) -> [SpeakerInfo] {
-        let systemID = AudioSource.system.rawValue
-        let isUnattributedBucket = speakers.contains { $0.id.hasPrefix("\(systemID):") }
-            || speakers.contains { $0.id == systemID && $0.label == unattributedSystemLabel }
-        guard isUnattributedBucket else { return speakers }
-        return speakers.filter { $0.id != systemID }
+        let unattributedIDs = [AudioSource.microphone, .system].map(\.rawValue).filter { sourceID in
+            speakers.contains { speaker in
+                speaker.id.hasPrefix("\(sourceID):")
+                    || (speaker.id == sourceID && speaker.label == unattributedTrackLabel)
+            }
+        }
+        return speakers.filter { !unattributedIDs.contains($0.id) }
     }
 }
 
